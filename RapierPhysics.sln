@@ -1,0 +1,40 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ClientPlugin", "ClientPlugin\ClientPlugin.csproj", "{95E6048F-6DC8-4821-B36F-E277952CBC51}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ServerPlugin", "ServerPlugin\ServerPlugin.csproj", "{4C963BE0-6459-4030-8BA0-CD4F7C5D91AB}"
+EndProject
+Project("{D954291E-2A0B-460D-934E-DC6B0785DB48}") = "Shared", "Shared\Shared.shproj", "{E1E82316-03A2-411F-95EE-43B7AD7A602D}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Solution Items", "Solution Items", "{75919FCB-E258-4690-ABD5-44597B3D9D65}"
+	ProjectSection(SolutionItems) = preProject
+		.gitignore = .gitignore
+		README.md = README.md
+		AGENTS.md = AGENTS.md
+		Directory.Build.props = Directory.Build.props
+		RapierPhysicsClient.xml = RapierPhysicsClient.xml
+		RapierPhysicsServer.xml = RapierPhysicsServer.xml
+		LICENSE = LICENSE
+		Version.Build.props = Version.Build.props
+	EndProjectSection
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{95E6048F-6DC8-4821-B36F-E277952CBC51}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{95E6048F-6DC8-4821-B36F-E277952CBC51}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{95E6048F-6DC8-4821-B36F-E277952CBC51}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{95E6048F-6DC8-4821-B36F-E277952CBC51}.Release|Any CPU.Build.0 = Release|Any CPU
+		{95E6048F-6DC8-4821-B36F-E277952CBC51}.Debug|Any CPU.Deploy.0 = Debug|Any CPU
+		{95E6048F-6DC8-4821-B36F-E277952CBC51}.Release|Any CPU.Deploy.0 = Release|Any CPU
+		{4C963BE0-6459-4030-8BA0-CD4F7C5D91AB}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{4C963BE0-6459-4030-8BA0-CD4F7C5D91AB}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{4C963BE0-6459-4030-8BA0-CD4F7C5D91AB}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{4C963BE0-6459-4030-8BA0-CD4F7C5D91AB}.Release|Any CPU.Build.0 = Release|Any CPU
+		{4C963BE0-6459-4030-8BA0-CD4F7C5D91AB}.Debug|Any CPU.Deploy.0 = Debug|Any CPU
+		{4C963BE0-6459-4030-8BA0-CD4F7C5D91AB}.Release|Any CPU.Deploy.0 = Release|Any CPU
+	EndGlobalSection
+EndGlobal
