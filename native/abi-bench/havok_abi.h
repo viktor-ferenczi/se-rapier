@@ -1,0 +1,218 @@
+// The part of the Havok.dll C ABI the ABI bench calls, as linux-native-wrappers' libHavok.so
+// exports it (sysv calling convention, same signatures as HavokWrapper's DllImports).
+// The bench links against that library and runs on the real Havok through it, or on
+// havok-shim when LD_LIBRARY_PATH puts the shim's libHavok.so first.
+#pragma once
+#include <cstdint>
+
+struct Vector3 { float X, Y, Z; };
+struct Vector3I { int32_t X, Y, Z; };
+struct Vector3S { int16_t X, Y, Z; };
+struct Quaternion { float X, Y, Z, W; };
+struct Matrix { float M[16]; }; // VRageMath row-major, translation in M41..M43
+struct BoundingBox { Vector3 Min, Max; };
+struct HkMassProperties { float Volume, Mass; Vector3 CenterOfMass; Matrix InertiaTensor; };
+struct HkUniformGridShapeArgsPOD { int32_t CellsX, CellsY, CellsZ; float CellSize, CellOffset, CellExpand; };
+
+extern "C" {
+void Init(const char *, const char *);
+void HkBaseSystem_Init(int32_t, void *, bool);
+void *HkJobThreadPool_CreateWithNumThreads(int32_t);
+void HkJobThreadPool_ExecuteJobQueue(void *, void *);
+void HkJobThreadPool_WaitForCompletion(void *);
+void *HkJobQueue_CreateWithNumThreads(int32_t);
+void HkJobQueue_SetWaitPolicy(void *, int32_t);
+void HkJobQueue_ProcessAllJobs(void *);
+void *HkWorld_CreateCInfo(void *, void *);
+void HkWorld_RegisterWithJobQueue(void *, void *);
+void HkWorld_MarkForWrite(void *);
+void HkWorld_UnmarkForWrite(void *);
+void HkWorld_ExecutePendingCriticalOperations(void *);
+bool HkWorld_InitMtStep(void *, void *, float);
+bool HkWorld_FinishMtStep(void *, void *, void *);
+void HkWorld_AddEntity(void *, void *);
+void HkWorld_RemoveEntity(void *, void *);
+void *HkBoxShape_CreateWithConvexRadius(Vector3, float);
+void *HkConvexTranslateShape_CreateWithChild(void *, Vector3, int32_t);
+void *HkGridShape_Create(float, int32_t);
+void HkGridShape_AddShapes(void *, void *, uint32_t, Vector3S, Vector3S);
+void HkInertiaTensorComputer_ComputeBoxVolumeMassProperties(Vector3, float, HkMassProperties *);
+void *HkRigidBodyCinfo_Create();
+void HkRigidBodyCinfo_Release(void *);
+void HkRigidBodyCinfo_SetShape(void *, void *);
+void HkRigidBodyCinfo_SetMotionType(void *, int32_t);
+void HkRigidBodyCinfo_SetQualityType(void *, int32_t);
+void HkRigidBodyCinfo_SetPosition(void *, Vector3);
+void HkRigidBodyCinfo_SetMassProperties(void *, HkMassProperties);
+void HkRigidBodyCinfo_SetFriction(void *, float);
+void HkRigidBodyCinfo_SetRestitution(void *, float);
+void HkRigidBodyCinfo_SetLinearDamping(void *, float);
+void HkRigidBodyCinfo_SetAngularDamping(void *, float);
+void HkRigidBodyCinfo_SetMaxLinearVelocity(void *, float);
+void HkRigidBodyCinfo_SetMaxAngularVelocity(void *, float);
+void *HkRigidBody_CreateWithCustomVelocity(void *);
+void HkRigidBody_SetCollisionFilterInfo(void *, uint32_t);
+void HkRigidBody_SetLayer(void *, int32_t);
+void HkRigidBody_SetEnableDeactivation(void *, bool);
+void HkRigidBody_SetLinearVelocity(void *, Vector3);
+void HkRigidBody_SetWorldMatrix(void *, Matrix);
+void HkRigidBody_ApplyForce(void *, float, Vector3);
+int32_t HkRigidBody_UpdateShape(void *);
+void *HkRigidBody_GetShape(void *);
+Vector3 HkRigidBody_GetPosition(void *);
+Vector3 HkRigidBody_GetCenterOfMassWorld(void *);
+Quaternion HkRigidBody_GetRotation(void *);
+Vector3 HkRigidBody_GetLinearVelocity(void *);
+Vector3 HkRigidBody_GetAngularVelocity(void *);
+uint32_t HkGroupFilter_CalcFilterInfo(int32_t, int32_t, int32_t, int32_t);
+void *HkRigidBody_GetGravityAction(void *, void *, Vector3);
+void HkRigidBody_AddGravityAction(void *, void *);
+void HkRigidBody_SetGravity(void *, Vector3);
+void HkRigidBodyCinfo_SetContactPointCallbackDelay(void *, uint16_t);
+void HkRigidBody_SetNumShapeKeysInContactPointProperties(void *, int32_t);
+void *HkContactListener_Create(void *, void *, void *, int32_t);
+void *HkContactSoundListener_Create(void *);
+void HkEntity_SetContactListener(void *, void *, bool);
+void HkContactPointEvent_GetFieldOffsets(int32_t *, int32_t *, int32_t *, int32_t *, int32_t *, int32_t *, int32_t *);
+void HkContactPointProperties_GetFieldOffsets(int32_t *);
+void HkCollisionEvent_GetOffsets(int32_t *);
+int32_t HkCollisionEvent_GetSource(void *);
+int32_t HkCollisionEvent_GetContactPointCount(void *);
+void *HkCollisionEvent_GetContactPointPropertiesAt(void *, int32_t);
+int32_t HkContactPointEvent_GetEventType(void *);
+float HkContactPointEvent_GetSeparatingVelocity(void *);
+uint16_t HkContactPointEvent_GetContactPointId(void *);
+uint32_t HkContactPointEvent_GetShapeKey(void *, int32_t);
+uint32_t HkContactPointEvent_GetShapeKeyWithShapeID(void *, int32_t, int32_t);
+float HkContactPointProperties_GetFriction(void *);
+float HkContactPointProperties_GetRestitution(void *);
+float HkContactPointProperties_GetMaxImpulse(void *);
+float HkContactPointProperties_GetImpulseApplied(void *);
+float HkContactPointProperties_GetMaxImpulsePerStep(void *);
+bool HkContactPointProperties_GetIsNew(void *);
+bool HkContactPointProperties_GetIsDisabled(void *);
+bool HkContactPointProperties_WasUsed(void *);
+bool HkContactPointProperties_IsPotential(void *);
+void *HkBreakOffPartsUtil_Create(void *, void *);
+void HkWorld_AddWorldExtension(void *, void *);
+void HkBreakOffPartsUtil_MarkEntityBreakable(void *, void *, float);
+int32_t HkBreakOffPoints_Count(void *);
+void HkBreakOffPoints_Get(void *, int32_t, void *);
+void HkGridShape_GetShapeMin(void *, uint32_t, Vector3S *);
+
+int32_t HkShape_GetShapeType(void *);
+int32_t HkShape_IsConvex(void *);
+void HkShape_SetUserData(void *, uint64_t);
+uint64_t HkShape_GetUserData(void *);
+void HkShape_RemoveReference(void *);
+int32_t HkShape_GetReferenceCount(void *);
+void HkShape_GetLocalAABB(void *, float, Vector3 *, Vector3 *);
+void *HkBvCompressedMeshShape_CreateUnsafe(void *, int32_t, void *, int32_t, void *, int32_t, int32_t, float);
+uint32_t HkBvCompressedMeshShape_GetUserData(void *, uint32_t);
+
+void *HkUniformGridShape_Create(HkUniformGridShapeArgsPOD);
+int32_t HkUniformGridShape_GetShapeCount(void *);
+void HkUniformGridShape_DiscardLargeData(void *);
+int32_t HkUniformGridShape_GetHitsAndClear(void *);
+int32_t HkUniformGridShape_GetHitCellsInRange(void *, Vector3, Vector3, int32_t, void *);
+int32_t HkUniformGridShape_GetMissingCellsInRange(void *, Vector3, Vector3, int32_t, void *);
+int32_t HkUniformGridShape_InvalidateRange(void *, Vector3, Vector3, int32_t, void *);
+void HkUniformGridShape_InvalidateRangeImmediate(void *, Vector3I, Vector3I);
+void HkUniformGridShape_RemoveChild(void *, int32_t, int32_t, int32_t);
+void HkUniformGridShape_SetChild(void *, int32_t, int32_t, int32_t, void *, int32_t);
+void *HkUniformGridShape_GetChild(void *, int32_t, int32_t, int32_t);
+void HkUniformGridShape_SetDeleteHandler(void *, void *);
+void HkUniformGridShape_SetShapeRequestHandler(void *, void *);
+void HkUniformGridShape_EnableExtendedCache(void *);
+int32_t HkShapeBatch_GetCount(int32_t);
+void HkShapeBatch_GetInfo(int32_t, int32_t, Vector3I *);
+void HkShapeBatch_SetResult(int32_t, int32_t, void *);
+}
+
+#pragma pack(push, 1)
+struct WorldCInfo { // HkWorld.CInfo, Pack=1
+    Vector3 Gravity;
+    int32_t BroadPhaseQuerySize;
+    float ContactRestingVelocity;
+    uint8_t BroadPhaseType, BroadPhaseBorderBehaviour;
+    bool MtPostponeAndSortBroadPhaseBorderCallbacks;
+    BoundingBox BroadPhaseWorldAabb;
+    float CollisionTolerance, ExpectedMaxLinearVelocity;
+    int32_t SizeOfToiEventQueue;
+    float ExpectedMinPsiDeltaTime;
+    int32_t BroadPhaseNumMarkers;
+    uint8_t ContactPointGeneration;
+    bool AllowToSkipConfirmedCallbacks;
+    float SolverTau, SolverDamp;
+    int32_t SolverIterations, SolverMicrosteps;
+    float MaxConstraintViolation;
+    bool ForceCoherentConstraintOrderingInSolver;
+    float SnapCollisionToConvexEdgeThreshold, SnapCollisionToConcaveEdgeThreshold;
+    bool EnableToiWeldRejection, EnableDeprecatedWelding;
+    float IterativeLinearCastEarlyOutDistance;
+    int32_t IterativeLinearCastMaxIterations;
+    uint8_t DeactivationNumInactiveFramesSelectFlag0, DeactivationNumInactiveFramesSelectFlag1, DeactivationIntegrateCounter;
+    bool ShouldActivateOnRigidBodyTransformChange;
+    float DeactivationReferenceDistance, ToiCollisionResponseRotateNormal;
+    bool UseCompoundSpuElf;
+    int32_t MaxSectorsPerMidphaseCollideTask, MaxSectorsPerNarrowphaseCollideTask;
+    bool ProcessToisMultithreaded;
+    int32_t MaxEntriesPerToiMidphaseCollideTask, MaxEntriesPerToiNarrowphaseCollideTask, MaxNumToiCollisionPairsSinglethreaded;
+    float NumToisTillAllowedPenetrationSimplifiedToi, NumToisTillAllowedPenetrationToi, NumToisTillAllowedPenetrationToiHigher,
+        NumToisTillAllowedPenetrationToiForced;
+    bool EnableDeactivation;
+    uint8_t SimulationType;
+    bool EnableSimulationIslands;
+    uint32_t MinDesiredIslandSize;
+    bool ProcessActionsInSingleThread, AllowIntegrationOfIslandsWithoutConstraintsInASeparateJob;
+    float FrameMarkerPsiSnap;
+    bool FireCollisionCallbacks;
+};
+#pragma pack(pop)
+static_assert(sizeof(WorldCInfo) == 172, "CInfo layout drifted from HkWorld.CInfo (Pack=1)");
+
+// MyPhysics.CreateWorldCInfo with the game's settings
+inline WorldCInfo game_world_cinfo(Vector3 gravity, int iterations = 8, int microsteps = 2)
+{
+    WorldCInfo c{};
+    const float bp = 100000.f;
+    c.Gravity = gravity;
+    c.BroadPhaseQuerySize = 1024;
+    c.ContactRestingVelocity = 1.f;
+    c.BroadPhaseBorderBehaviour = 2;
+    c.BroadPhaseWorldAabb = {{-bp / 2, -bp / 2, -bp / 2}, {bp / 2, bp / 2, bp / 2}};
+    c.CollisionTolerance = 0.1f;
+    c.ExpectedMaxLinearVelocity = 200.f;
+    c.SizeOfToiEventQueue = 250;
+    c.ExpectedMinPsiDeltaTime = 1.f / 60.f;
+    c.ContactPointGeneration = 1;
+    c.SolverTau = 0.6f;
+    c.SolverDamp = 1.f;
+    c.SolverIterations = iterations;
+    c.SolverMicrosteps = microsteps;
+    c.MaxConstraintViolation = 1.8446726E+19f;
+    c.SnapCollisionToConvexEdgeThreshold = 0.524f;
+    c.SnapCollisionToConcaveEdgeThreshold = 0.698f;
+    c.IterativeLinearCastEarlyOutDistance = 0.01f;
+    c.IterativeLinearCastMaxIterations = 20;
+    c.ShouldActivateOnRigidBodyTransformChange = true;
+    c.DeactivationReferenceDistance = 0.02f;
+    c.ToiCollisionResponseRotateNormal = 0.2f;
+    c.MaxSectorsPerMidphaseCollideTask = 2;
+    c.MaxSectorsPerNarrowphaseCollideTask = 4;
+    c.ProcessToisMultithreaded = true;
+    c.MaxEntriesPerToiMidphaseCollideTask = -1;
+    c.MaxEntriesPerToiNarrowphaseCollideTask = -1;
+    c.NumToisTillAllowedPenetrationSimplifiedToi = 3.f;
+    c.NumToisTillAllowedPenetrationToi = 3.f;
+    c.NumToisTillAllowedPenetrationToiHigher = 4.f;
+    c.NumToisTillAllowedPenetrationToiForced = 20.f;
+    c.EnableDeactivation = true;
+    c.SimulationType = 3; // MULTITHREADED
+    c.EnableSimulationIslands = true;
+    c.MinDesiredIslandSize = 2;
+    c.ProcessActionsInSingleThread = true;
+    c.FrameMarkerPsiSnap = 0.0001f;
+    c.FireCollisionCallbacks = true;
+    return c;
+}

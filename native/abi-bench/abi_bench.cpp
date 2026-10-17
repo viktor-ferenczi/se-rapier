@@ -1,0 +1,616 @@
+// Havok ABI bench: scenes built through the Havok.dll C ABI the way the game builds them,
+// run on the real Havok (linux-native-wrappers' libHavok.so and the game's Havok.dll) or
+// on havok-shim (its libHavok.so first on LD_LIBRARY_PATH), to compare the two.
+//
+// usage: abi_bench Havok.dll sidecar [--seconds S] [--trace PREFIX] [SCENE...]
+//
+// Scenes (SE1-0292):
+//   ugrid_api           HkUniformGridShape semantics: missing, hit and invalidated cells,
+//                       child bookkeeping, the blocking shape request; prints a log
+//   voxel_drop_small    3x3x3 small grid dropped 5 m onto flat voxel ground
+//   voxel_drop_large    3x2x3 large grid dropped 5 m onto flat voxel ground
+//   voxel_slope15/30    small grid released on a 15 or 30 degree voxel slope
+//   voxel_slide         large grid pushed at 10 m/s over bumpy voxel ground
+//   voxel_invalidate    the cells under a resting grid invalidated and rebuilt
+// Voxel ground is an HkUniformGridShape of 8 m cells (MyVoxelPhysicsBody's arguments) whose
+// cells are BvCompressedMesh tiles of a height field, delivered lazily through the blocking
+// shape request handler, as the game does when its prefetch hasn't caught up.
+
+#include "havok_abi.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <functional>
+#include <map>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+static Vector3 v(double x, double y, double z) { return {float(x), float(y), float(z)}; }
+static double len(Vector3 a) { return std::sqrt(double(a.X) * a.X + double(a.Y) * a.Y + double(a.Z) * a.Z); }
+static Matrix translation(Vector3 p)
+{
+    Matrix m{};
+    m.M[0] = m.M[5] = m.M[10] = m.M[15] = 1;
+    m.M[12] = p.X;
+    m.M[13] = p.Y;
+    m.M[14] = p.Z;
+    return m;
+}
+
+static const double L = 2.5, S = 0.5;
+static const Vector3 G = {0.f, -9.81f, 0.f};
+static const int VOXEL_LAYER = 28, GRID_LAYER = 15;
+
+// ---- voxel ground
+
+struct Terrain {
+    Vector3 origin;                       // world position of the body (cell 0,0,0 corner)
+    std::function<double(double, double)> height; // world x, z -> world y
+    int requests = 0, requested_cells = 0;
+    std::map<std::thread::id, int> threads;
+};
+
+static std::mutex g_terrain_mutex;
+static std::map<void *, Terrain *> g_terrains;
+static bool g_log_requests = false;
+static const int CELLS_X = 16, CELLS_Y = 8, CELLS_Z = 16;
+static const float CELL = 8.f;
+
+// Mesh of the height field inside cell (cx, cy, cz), vertices in body space, or null if empty
+static void *cell_mesh(Terrain &t, int cx, int cy, int cz)
+{
+    std::vector<Vector3> verts;
+    std::vector<int32_t> idx;
+    double y0 = cy * CELL - 0.5, y1 = (cy + 1) * CELL + 0.5;
+    auto local_h = [&](int x, int z) { return t.height(x + t.origin.X, z + t.origin.Z) - t.origin.Y; };
+    for (int x = cx * 8; x < cx * 8 + 8; ++x)
+        for (int z = cz * 8; z < cz * 8 + 8; ++z) {
+            double h[4] = {local_h(x, z), local_h(x, z + 1), local_h(x + 1, z), local_h(x + 1, z + 1)};
+            double lo = *std::min_element(h, h + 4), hi = *std::max_element(h, h + 4);
+            if (hi < y0 || lo > y1)
+                continue;
+            int b = int(verts.size());
+            verts.push_back(v(x, h[0], z));
+            verts.push_back(v(x, h[1], z + 1));
+            verts.push_back(v(x + 1, h[2], z));
+            verts.push_back(v(x + 1, h[3], z + 1));
+            // (a, +z, +x) faces up
+            for (int i : {b, b + 1, b + 2, b + 2, b + 1, b + 3})
+                idx.push_back(i);
+        }
+    if (idx.empty())
+        return nullptr;
+    std::vector<uint8_t> mat(idx.size() / 3, 0);
+    void *m = HkBvCompressedMeshShape_CreateUnsafe(verts.data(), int(verts.size()), idx.data(), int(idx.size()), mat.data(), int(mat.size()),
+                                                   0 /* None */, 0.05f /* MyPerGameSettings.PhysicsConvexRadius */);
+    HkShape_SetUserData(m, 0);
+    return m;
+}
+
+static void request_handler(void *shape, int32_t batch)
+{
+    Terrain *t;
+    {
+        std::lock_guard<std::mutex> g(g_terrain_mutex);
+        t = g_terrains[shape];
+    }
+    int n = HkShapeBatch_GetCount(batch);
+    std::vector<Vector3I> cells(n);
+    for (int i = 0; i < n; ++i) {
+        HkShapeBatch_GetInfo(batch, i, &cells[i]);
+        HkShapeBatch_SetResult(batch, i, cell_mesh(*t, cells[i].X, cells[i].Y, cells[i].Z));
+    }
+    std::lock_guard<std::mutex> g(g_terrain_mutex);
+    t->requests++;
+    t->requested_cells += n;
+    t->threads[std::this_thread::get_id()]++;
+    if (g_log_requests) {
+        std::printf("  request: %d cells:", n);
+        for (auto &c : cells)
+            std::printf(" (%d,%d,%d)", c.X, c.Y, c.Z);
+        std::printf("\n");
+    }
+}
+
+static void *voxel_shape(Terrain *t)
+{
+    void *shape = HkUniformGridShape_Create({CELLS_X, CELLS_Y, CELLS_Z, CELL, 0.5f, 1.f});
+    {
+        std::lock_guard<std::mutex> g(g_terrain_mutex);
+        g_terrains[shape] = t;
+    }
+    HkUniformGridShape_SetShapeRequestHandler(shape, reinterpret_cast<void *>(&request_handler));
+    return shape;
+}
+
+// ---- scenes
+
+struct Scene {
+    void *world = nullptr;
+    std::vector<void *> tracked; // bodies whose height goes to the trace
+    std::function<void(double)> drive;
+    std::function<std::string()> check;
+    Terrain terrain;
+    void *voxel = nullptr, *voxel_shape_ptr = nullptr;
+    std::map<void *, Vector3> center;
+    float grid_friction = 0.5f;
+
+    void add_voxels(Vector3 origin, std::function<double(double, double)> h, float friction = 0.5f)
+    {
+        terrain.origin = origin;
+        terrain.height = std::move(h);
+        voxel_shape_ptr = voxel_shape(&terrain);
+        void *ci = HkRigidBodyCinfo_Create();
+        HkRigidBodyCinfo_SetShape(ci, voxel_shape_ptr);
+        HkRigidBodyCinfo_SetMotionType(ci, 5);  // Fixed
+        HkRigidBodyCinfo_SetQualityType(ci, 0); // Fixed
+        HkRigidBodyCinfo_SetPosition(ci, origin);
+        HkRigidBodyCinfo_SetFriction(ci, friction);
+        voxel = HkRigidBody_CreateWithCustomVelocity(ci);
+        HkRigidBodyCinfo_Release(ci);
+        HkRigidBody_SetLayer(voxel, VOXEL_LAYER);
+        HkWorld_AddEntity(world, voxel);
+    }
+
+    // A grid of boxes of edge `edge` (HkGridShape of translated boxes with the 0.05 m convex
+    // radius, as MyCubeBlockCollector builds them); `pos` is its center.
+    void *grid(Vector3 pos, int nx, int ny, int nz, double edge, double mass, bool fixed = false, int delay = -1)
+    {
+        void *shape = HkGridShape_Create(float(edge), 1);
+        const float r = 0.05f;
+        for (int i = 0; i < nx; ++i)
+            for (int j = 0; j < ny; ++j)
+                for (int k = 0; k < nz; ++k) {
+                    void *box = HkBoxShape_CreateWithConvexRadius(v(edge / 2 - r, edge / 2 - r, edge / 2 - r), r - 0.001f);
+                    void *child = HkConvexTranslateShape_CreateWithChild(box, v(i * edge, j * edge, k * edge), 0);
+                    Vector3S cell{int16_t(i), int16_t(j), int16_t(k)};
+                    HkGridShape_AddShapes(shape, &child, 1, cell, cell);
+                }
+        Vector3 off = v((nx - 1) * edge / 2, (ny - 1) * edge / 2, (nz - 1) * edge / 2);
+        void *ci = HkRigidBodyCinfo_Create();
+        HkRigidBodyCinfo_SetShape(ci, shape);
+        HkRigidBodyCinfo_SetPosition(ci, v(pos.X - off.X, pos.Y - off.Y, pos.Z - off.Z));
+        HkRigidBodyCinfo_SetLinearDamping(ci, 0);
+        HkRigidBodyCinfo_SetAngularDamping(ci, 0.1f);
+        HkRigidBodyCinfo_SetFriction(ci, grid_friction);
+        HkRigidBodyCinfo_SetMaxLinearVelocity(ci, 1000);
+        HkRigidBodyCinfo_SetMaxAngularVelocity(ci, 100);
+        if (fixed) {
+            HkRigidBodyCinfo_SetMotionType(ci, 5);  // Fixed
+            HkRigidBodyCinfo_SetQualityType(ci, 0); // Fixed
+        } else {
+            HkMassProperties mp{};
+            HkInertiaTensorComputer_ComputeBoxVolumeMassProperties(v(nx * edge / 2, ny * edge / 2, nz * edge / 2), float(mass), &mp);
+            mp.CenterOfMass = off;
+            HkRigidBodyCinfo_SetMassProperties(ci, mp);
+            HkRigidBodyCinfo_SetMotionType(ci, 1);  // Dynamic
+            HkRigidBodyCinfo_SetQualityType(ci, 4); // Moving
+        }
+        if (delay >= 0) // MyGridPhysics: ContactPointDelay = 0
+            HkRigidBodyCinfo_SetContactPointCallbackDelay(ci, uint16_t(delay));
+        void *body = HkRigidBody_CreateWithCustomVelocity(ci);
+        HkRigidBodyCinfo_Release(ci);
+        HkRigidBody_SetLayer(body, fixed ? 13 : GRID_LAYER);
+        if (!fixed)
+            HkRigidBody_SetEnableDeactivation(body, false);
+        HkWorld_AddEntity(world, body);
+        center[body] = off;
+        if (!fixed)
+            tracked.push_back(body);
+        return body;
+    }
+};
+
+static double flat(double, double) { return 0.0; }
+
+static void step(Scene &s, void *queue, void *pool, double dt)
+{
+    // MyPhysics.StepWorldsParallel
+    HkJobQueue_SetWaitPolicy(queue, 1);
+    HkJobThreadPool_ExecuteJobQueue(pool, queue);
+    HkWorld_ExecutePendingCriticalOperations(s.world);
+    HkWorld_UnmarkForWrite(s.world);
+    HkWorld_InitMtStep(s.world, queue, float(dt));
+    HkJobQueue_SetWaitPolicy(queue, 0);
+    HkJobQueue_ProcessAllJobs(queue);
+    HkJobThreadPool_WaitForCompletion(pool);
+    HkWorld_FinishMtStep(s.world, queue, pool);
+    HkWorld_MarkForWrite(s.world);
+}
+
+static std::string cells_str(const std::vector<Vector3I> &c, int n)
+{
+    std::string r = std::to_string(n) + ":";
+    for (int i = 0; i < n && i < int(c.size()); ++i)
+        r += " (" + std::to_string(c[i].X) + "," + std::to_string(c[i].Y) + "," + std::to_string(c[i].Z) + ")";
+    return r;
+}
+
+// Prints what the uniform grid's bookkeeping functions return, step by step.
+static void ugrid_api(void *queue, void *pool)
+{
+    Scene s;
+    WorldCInfo ci = game_world_cinfo(G);
+    s.world = HkWorld_CreateCInfo(&ci, nullptr);
+    HkWorld_MarkForWrite(s.world);
+    HkWorld_RegisterWithJobQueue(s.world, queue);
+    s.add_voxels(v(-64, -32, -64), flat);
+    void *u = s.voxel_shape_ptr;
+    std::vector<Vector3I> buf(64);
+    auto missing = [&](Vector3 a, Vector3 b, int size = 64) {
+        return cells_str(buf, HkUniformGridShape_GetMissingCellsInRange(u, a, b, size, buf.data()));
+    };
+    std::printf("type %d convex %d shapes %d\n", HkShape_GetShapeType(u), HkShape_IsConvex(u) & 0xff, HkUniformGridShape_GetShapeCount(u));
+    std::printf("grid shape type %d\n", HkShape_GetShapeType(HkGridShape_Create(0.5f, 1)));
+    std::printf("missing 0..1: %s\n", missing(v(0, 0, 0), v(1, 1, 1)).c_str());
+    std::printf("missing 0..1 buffer 3: %s\n", missing(v(0, 0, 0), v(1, 1, 1), 3).c_str());
+    std::printf("missing -1..0: %s\n", missing(v(-1, -1, -1), v(0, 0, 0)).c_str());
+    std::printf("missing 15..16 (cells 16 8 16): %s\n", missing(v(15, 7, 15), v(16, 8, 16)).c_str());
+    void *m = cell_mesh(s.terrain, 8, 4, 8);
+    std::printf("mesh type %d convex %d\n", HkShape_GetShapeType(m), HkShape_IsConvex(m) & 0xff);
+    HkUniformGridShape_SetChild(u, 0, 0, 0, m, 0 /* None */);
+    HkUniformGridShape_SetChild(u, 1, 0, 0, nullptr, 1 /* TakeOwnership */);
+    std::printf("after SetChild(0,0,0 mesh) SetChild(1,0,0 empty): shapes %d missing 0..1: %s child000 %d child100 %d\n",
+                HkUniformGridShape_GetShapeCount(u), missing(v(0, 0, 0), v(1, 1, 1)).c_str(),
+                HkUniformGridShape_GetChild(u, 0, 0, 0) == m, HkUniformGridShape_GetChild(u, 1, 0, 0) != nullptr);
+    std::printf("hit cells (-4,4,4)->(20,4,4): %s\n",
+                cells_str(buf, HkUniformGridShape_GetHitCellsInRange(u, v(-4, 4, 4), v(20, 4, 4), 64, buf.data())).c_str());
+    std::printf("hit cells (4,4,4)->(4,4,4): %s\n",
+                cells_str(buf, HkUniformGridShape_GetHitCellsInRange(u, v(4, 4, 4), v(4, 4, 4), 64, buf.data())).c_str());
+    std::printf("hit cells (1,1,1)->(30,30,1): %s\n",
+                cells_str(buf, HkUniformGridShape_GetHitCellsInRange(u, v(1, 1, 1), v(30, 30, 1), 64, buf.data())).c_str());
+    std::printf("invalidate 0..1: %s\n", cells_str(buf, HkUniformGridShape_InvalidateRange(u, v(0, 0, 0), v(1, 0, 0), 64, buf.data())).c_str());
+    std::printf("after invalidate: shapes %d missing 0..1: %s child000 %d\n", HkUniformGridShape_GetShapeCount(u),
+                missing(v(0, 0, 0), v(1, 1, 1)).c_str(), HkUniformGridShape_GetChild(u, 0, 0, 0) != nullptr);
+    void *m2 = cell_mesh(s.terrain, 8, 4, 8);
+    HkUniformGridShape_SetChild(u, 0, 0, 0, m2, 0);
+    std::printf("SetChild again: shapes %d invalidate 0..2 (none set at 1,2): %s\n", HkUniformGridShape_GetShapeCount(u),
+                cells_str(buf, HkUniformGridShape_InvalidateRange(u, v(0, 0, 0), v(2, 0, 0), 64, buf.data())).c_str());
+    HkUniformGridShape_SetChild(u, 0, 0, 0, cell_mesh(s.terrain, 8, 4, 8), 0);
+    Vector3I a{0, 0, 0}, b{0, 0, 0};
+    HkUniformGridShape_InvalidateRangeImmediate(u, a, b);
+    std::printf("after InvalidateRangeImmediate 0: shapes %d missing 0..0: %s\n", HkUniformGridShape_GetShapeCount(u),
+                missing(v(0, 0, 0), v(0, 0, 0)).c_str());
+    HkUniformGridShape_SetChild(u, 0, 0, 0, cell_mesh(s.terrain, 8, 4, 8), 0);
+    HkUniformGridShape_RemoveChild(u, 0, 0, 0);
+    std::printf("after RemoveChild 0: shapes %d missing 0..0: %s\n", HkUniformGridShape_GetShapeCount(u), missing(v(0, 0, 0), v(0, 0, 0)).c_str());
+
+    // A grid falling onto cell (8,4,8): ground at local y 32, i.e. world 0
+    std::printf("hits before: %d\n", HkUniformGridShape_GetHitsAndClear(u));
+    g_log_requests = true;
+    void *box = s.grid(v(4, 3, 4), 2, 2, 2, S, 200);
+    for (int i = 0; i < 120; ++i) {
+        step(s, queue, pool, 1.0 / 60);
+        if (i == 0 || i == 30 || i == 60 || i == 119) {
+            Vector3 p = HkRigidBody_GetCenterOfMassWorld(box);
+            std::printf("step %d: box y %.3f shapes %d hits %d\n", i, p.Y, HkUniformGridShape_GetShapeCount(u), HkUniformGridShape_GetHitsAndClear(u));
+        }
+    }
+    std::printf("requests %d cells %d threads %zu\n", s.terrain.requests, s.terrain.requested_cells, s.terrain.threads.size());
+    std::printf("missing 7..9,3..5,7..9: %s\n", missing(v(7, 3, 7), v(9, 5, 9)).c_str());
+    std::printf("invalidate under the box (8,4,8): %s\n", cells_str(buf, HkUniformGridShape_InvalidateRange(u, v(8, 4, 8), v(8, 4, 8), 64, buf.data())).c_str());
+    for (int i = 0; i < 30; ++i)
+        step(s, queue, pool, 1.0 / 60);
+    std::printf("30 steps later: box y %.3f shapes %d requests %d\n", HkRigidBody_GetCenterOfMassWorld(box).Y, HkUniformGridShape_GetShapeCount(u),
+                s.terrain.requests);
+    HkUniformGridShape_DiscardLargeData(u);
+    std::printf("after DiscardLargeData: shapes %d missing 8..8,4..4,8..8: %s\n", HkUniformGridShape_GetShapeCount(u),
+                missing(v(8, 4, 8), v(8, 4, 8)).c_str());
+    for (int i = 0; i < 30; ++i)
+        step(s, queue, pool, 1.0 / 60);
+    std::printf("30 steps later: box y %.3f shapes %d requests %d\n", HkRigidBody_GetCenterOfMassWorld(box).Y, HkUniformGridShape_GetShapeCount(u),
+                s.terrain.requests);
+    void *mesh = HkUniformGridShape_GetChild(u, 8, 4, 8);
+    Vector3 lo{}, hi{};
+    if (mesh) {
+        HkShape_GetLocalAABB(mesh, 0, &lo, &hi);
+        std::printf("cell 8,4,8 mesh aabb (%.2f %.2f %.2f) (%.2f %.2f %.2f) refs %d\n", lo.X, lo.Y, lo.Z, hi.X, hi.Y, hi.Z,
+                    HkShape_GetReferenceCount(mesh));
+    }
+    g_log_requests = false;
+}
+
+// ---- contact events (scene contact_api)
+
+static int g_step = 0, g_events = 0, g_logged = 0, g_sounds = 0, g_added = 0, g_removed = 0, g_logic = 0, g_parts = 0;
+static int g_off_sep, g_off_type, g_off_props, g_off_cp, g_off_firing, g_off_first, g_off_last, g_off_user, g_off_bodies;
+static std::map<void *, const char *> g_names;
+static std::map<int, int> g_events_per_step, g_new_per_step;
+static std::map<int, std::map<int, int>> g_types_per_step;
+
+static const char *bname(void *b) { return g_names.count(b) ? g_names[b] : "?"; }
+
+static void print_event(const char *what, void *listener, void *ev)
+{
+    void **bodies = (void **)((char *)ev + g_off_bodies);
+    void *props = *(void **)((char *)ev + g_off_props);
+    float *cp = *(float **)((char *)ev + g_off_cp);
+    float *sep = *(float **)((char *)ev + g_off_sep);
+    std::printf("  %s step %d listener %p source %d A %s B %s type %d sep %.3f (ptr %s) id %u keysA %x %x keysB %x %x "
+                "pos (%.3f %.3f %.3f) n (%.3f %.3f %.3f) d %.3f friction %.3f restitution %.3f maxImp %.1f maxImpStep %.1f impulse %.2f "
+                "new %d disabled %d used %d potential %d firing %d first %d last %d user %x\n",
+                what, g_step, listener, HkCollisionEvent_GetSource(ev), bname(bodies[0]), bname(bodies[1]), *(int *)((char *)ev + g_off_type),
+                HkContactPointEvent_GetSeparatingVelocity(ev), sep ? "set" : "null", HkContactPointEvent_GetContactPointId(ev),
+                HkContactPointEvent_GetShapeKeyWithShapeID(ev, 0, 0), HkContactPointEvent_GetShapeKeyWithShapeID(ev, 0, 1),
+                HkContactPointEvent_GetShapeKeyWithShapeID(ev, 1, 0), HkContactPointEvent_GetShapeKeyWithShapeID(ev, 1, 1), cp[0], cp[1], cp[2], cp[4],
+                cp[5], cp[6], cp[7], HkContactPointProperties_GetFriction(props), HkContactPointProperties_GetRestitution(props),
+                HkContactPointProperties_GetMaxImpulse(props), HkContactPointProperties_GetMaxImpulsePerStep(props),
+                HkContactPointProperties_GetImpulseApplied(props), HkContactPointProperties_GetIsNew(props) & 1,
+                HkContactPointProperties_GetIsDisabled(props) & 1, HkContactPointProperties_WasUsed(props) & 1,
+                HkContactPointProperties_IsPotential(props) & 1, *((char *)ev + g_off_firing) & 1, *((char *)ev + g_off_first) & 1,
+                *((char *)ev + g_off_last) & 1, *(uint32_t *)((char *)props + g_off_user));
+}
+
+static void cb_point(void *listener, void *ev)
+{
+    g_events++;
+    g_events_per_step[g_step]++;
+    g_types_per_step[g_step][*(int *)((char *)ev + g_off_type)]++;
+    void *props = *(void **)((char *)ev + g_off_props);
+    if (HkContactPointProperties_GetIsNew(props) & 1)
+        g_new_per_step[g_step]++;
+    if (g_logged++ < 16)
+        print_event("point", listener, ev);
+    // mark the point as seen, as MyGridContactInfo does with its flags
+    *(uint32_t *)((char *)props + g_off_user) |= 0x100;
+}
+
+static void cb_sound(void *listener, void *ev)
+{
+    if (g_sounds++ < 4)
+        print_event("sound", listener, ev);
+}
+
+static void print_collision(const char *what, void *listener, void *ev)
+{
+    void **bodies = (void **)((char *)ev + g_off_bodies);
+    std::printf("  %s step %d listener %p source %d A %s B %s points %d\n", what, g_step, listener, HkCollisionEvent_GetSource(ev), bname(bodies[0]),
+                bname(bodies[1]), HkCollisionEvent_GetContactPointCount(ev));
+}
+
+static void cb_added(void *listener, void *ev)
+{
+    if (g_added++ < 6)
+        print_collision("added", listener, ev);
+}
+
+static void cb_removed(void *listener, void *ev)
+{
+    if (g_removed++ < 6)
+        print_collision("removed", listener, ev);
+}
+
+static int32_t cb_logic(void *body, void *other, uint32_t key, float *max_impulse)
+{
+    if (g_logic++ < 6)
+        std::printf("  break logic step %d body %s other %s key %x maxImpulse %.1f\n", g_step, bname(body), bname(other), key, *max_impulse);
+    return 3; // UseLimit, what MyGridPhysics returns for grids
+}
+
+struct BreakOffPoint {
+    void *body, *cp, *props;
+    float impulse, direction;
+    uint32_t key;
+    bool contact;
+};
+
+static bool cb_parts(void *body, void *points)
+{
+    int n = HkBreakOffPoints_Count(points);
+    if (g_parts++ < 6) {
+        std::printf("  break parts step %d body %s points %d\n", g_step, bname(body), n);
+        for (int i = 0; i < n && i < 4; ++i) {
+            BreakOffPoint p{};
+            HkBreakOffPoints_Get(points, i, &p);
+            float *cp = (float *)p.cp;
+            std::printf("    point %d other %s impulse %.1f direction %.1f key %x contact %d pos (%.3f %.3f %.3f) n (%.3f %.3f %.3f)\n", i,
+                        bname(p.body), p.impulse, p.direction, p.key, p.contact & 1, cp[0], cp[1], cp[2], cp[4], cp[5], cp[6]);
+        }
+    }
+    return false;
+}
+
+static void contact_api(void *queue, void *pool)
+{
+    int32_t off[7];
+    HkContactPointEvent_GetFieldOffsets(&off[0], &off[1], &off[2], &off[3], &off[4], &off[5], &off[6]);
+    g_off_sep = off[0], g_off_type = off[1], g_off_props = off[2], g_off_cp = off[3], g_off_firing = off[4], g_off_first = off[5], g_off_last = off[6];
+    HkContactPointProperties_GetFieldOffsets(&g_off_user);
+    HkCollisionEvent_GetOffsets(&g_off_bodies);
+    Scene s;
+    WorldCInfo ci = game_world_cinfo(G);
+    s.world = HkWorld_CreateCInfo(&ci, nullptr);
+    HkWorld_MarkForWrite(s.world);
+    HkWorld_RegisterWithJobQueue(s.world, queue);
+    void *util = HkBreakOffPartsUtil_Create((void *)&cb_logic, (void *)&cb_parts);
+    HkWorld_AddWorldExtension(s.world, util);
+    void *listener = HkContactListener_Create((void *)&cb_point, (void *)&cb_added, (void *)&cb_removed, 0);
+    void *sound = HkContactSoundListener_Create((void *)&cb_sound);
+    void *floor = s.grid(v(0, -1.25, 0), 4, 1, 4, L, 0, true);
+    g_names[floor] = "floor";
+    void *box = s.grid(v(0, 0.75, 0), 2, 2, 2, S, 200, false, 0);
+    g_names[box] = "box";
+    for (void *b : {floor, box}) {
+        HkEntity_SetContactListener(b, listener, true);
+        HkEntity_SetContactListener(b, sound, true);
+        HkRigidBody_SetNumShapeKeysInContactPointProperties(b, 4);
+    }
+    HkBreakOffPartsUtil_MarkEntityBreakable(util, box, 1000.f);
+    std::printf("offsets sep %d type %d props %d cp %d firing %d first %d last %d user %d bodies %d\n", off[0], off[1], off[2], off[3], off[4],
+                off[5], off[6], g_off_user, g_off_bodies);
+    for (g_step = 0; g_step < 90; ++g_step) {
+        if (g_step == 60) // a hard hit: 60 m/s down
+            HkRigidBody_SetLinearVelocity(box, v(0, -60, 0));
+        step(s, queue, pool, 1.0 / 60);
+    }
+    std::printf("events %d sounds %d added %d removed %d logic %d parts %d\n", g_events, g_sounds, g_added, g_removed, g_logic, g_parts);
+    std::printf("events per step:");
+    for (auto &e : g_events_per_step)
+        std::printf(" %d:%d/%d", e.first, e.second, g_new_per_step[e.first]);
+    std::printf("\n");
+    for (int st : {10, 11, 12, 13, 30, 60, 61, 62})
+        for (auto &t : g_types_per_step[st])
+            std::printf("step %d type %d: %d\n", st, t.first, t.second);
+    Vector3S m{};
+    HkGridShape_GetShapeMin(HkRigidBody_GetShape(box), 0, &m);
+    std::printf("box y %.3f, grid key 0 min (%d %d %d)\n", HkRigidBody_GetCenterOfMassWorld(box).Y, m.X, m.Y, m.Z);
+    // the box flies off: removed events
+    HkRigidBody_SetLinearVelocity(box, v(0, 20, 0));
+    for (int i = 0; i < 30; ++i, ++g_step)
+        step(s, queue, pool, 1.0 / 60);
+    std::printf("after lift-off: added %d removed %d\n", g_added, g_removed);
+}
+
+static double slope(double deg) { return std::tan(deg * M_PI / 180); }
+
+static void build(const std::string &name, Scene &s)
+{
+    Vector3 origin = v(-64, -32, -64);
+    if (name == "voxel_drop_small") {
+        s.add_voxels(origin, flat);
+        s.grid(v(0.25, 5.75, 0.25), 3, 3, 3, S, 3 * 3 * 3 * 25);
+    } else if (name == "gravity_action") {
+        // free fall under a per-body gravity action, as the game applies planet gravity
+        void *g = s.grid(v(0, 100, 0), 3, 3, 3, S, 3 * 3 * 3 * 25);
+        void *a = HkRigidBody_GetGravityAction(g, nullptr, v(0, -9.81, 0));
+        HkRigidBody_AddGravityAction(g, a);
+    } else if (name == "voxel_drop_large") {
+        s.add_voxels(origin, flat);
+        s.grid(v(1.25, 7.5, 1.25), 3, 2, 3, L, 3 * 2 * 3 * 500);
+    } else if (name.rfind("voxel_slope", 0) == 0) {
+        // voxel_slope<degrees>; BENCH_FRICTION sets the friction of both bodies
+        double k = slope(std::atof(name.c_str() + 11));
+        const char *fr = std::getenv("BENCH_FRICTION");
+        float f = fr ? float(std::atof(fr)) : 0.5f;
+        s.add_voxels(origin, [k](double x, double) { return -k * x; }, f);
+        s.grid_friction = f;
+        double c = std::cos(std::atan(k)), sn = std::sin(std::atan(k));
+        void *g = s.grid(v(0.75 * sn, 0.76 * c, 0.25), 3, 3, 3, S, 3 * 3 * 3 * 25);
+        // rotate the grid onto the slope: about Z by -atan(k)
+        double a = -std::atan(k);
+        Matrix m = translation(HkRigidBody_GetPosition(g));
+        m.M[0] = float(std::cos(a));
+        m.M[1] = float(std::sin(a));
+        m.M[4] = float(-std::sin(a));
+        m.M[5] = float(std::cos(a));
+        Vector3 off = s.center[g];
+        // keep the grid center where it was
+        double cx = 0.75 * sn - (off.X * m.M[0] + off.Y * m.M[4]), cy = 0.76 * c - (off.X * m.M[1] + off.Y * m.M[5]);
+        m.M[12] = float(cx);
+        m.M[13] = float(cy);
+        m.M[14] = float(0.25 - off.Z);
+        HkRigidBody_SetWorldMatrix(g, m);
+        s.check = [g]() {
+            char b[64];
+            Vector3 p = HkRigidBody_GetCenterOfMassWorld(g);
+            std::snprintf(b, sizeof b, "center at x %.3f y %.3f", p.X, p.Y);
+            return std::string(b);
+        };
+    } else if (name == "voxel_slide") {
+        s.add_voxels(origin, [](double x, double z) { return 0.4 * std::sin(x * 0.4) * std::cos(z * 0.3); });
+        void *g = s.grid(v(-40, 2.0, 0), 3, 1, 5, L, 3 * 5 * 500);
+        HkRigidBody_SetLinearVelocity(g, v(10, 0, 0));
+    } else if (name == "voxel_invalidate") {
+        s.add_voxels(origin, flat);
+        void *g = s.grid(v(4.25, 0.76, 4.25), 3, 3, 3, S, 3 * 3 * 3 * 25);
+        void *u = s.voxel_shape_ptr;
+        s.drive = [u](double t) {
+            static std::vector<Vector3I> buf(64);
+            if (std::fabs(t - 3.0) < 1e-6 || std::fabs(t - 4.0) < 1e-6) {
+                int n = HkUniformGridShape_InvalidateRange(u, v(8, 4, 8), v(8, 4, 8), 64, buf.data());
+                std::fprintf(stderr, "t %.2f invalidated %d\n", t, n);
+            }
+        };
+        (void)g;
+    } else {
+        std::fprintf(stderr, "unknown scene %s\n", name.c_str());
+        std::exit(2);
+    }
+}
+
+int main(int argc, char **argv)
+{
+    if (argc < 3) {
+        std::fprintf(stderr, "usage: %s Havok.dll sidecar [--seconds S] [--trace PREFIX] [SCENE...]\n", argv[0]);
+        return 2;
+    }
+    double seconds = 10;
+    std::string trace;
+    std::vector<std::string> names;
+    for (int i = 3; i < argc; ++i) {
+        std::string a = argv[i];
+        if (a == "--seconds" && i + 1 < argc) seconds = std::atof(argv[++i]);
+        else if (a == "--trace" && i + 1 < argc) trace = argv[++i];
+        else names.push_back(a);
+    }
+    if (names.empty())
+        names = {"voxel_drop_small", "voxel_drop_large", "voxel_slope15", "voxel_slope30", "voxel_slide", "voxel_invalidate"};
+
+    Init(argv[1], argv[2]);
+    HkBaseSystem_Init(64 * 1024 * 1024, nullptr, false);
+    void *pool = HkJobThreadPool_CreateWithNumThreads(1);
+    void *queue = HkJobQueue_CreateWithNumThreads(2);
+    const double dt = 1.0 / 60;
+    std::printf("scene\tbody\tt_peak2_s\tpeak2_m\trest_y_m\trest_x_m\tspeed_end\tmin_y_m\trequests\tcells\tthreads\tnotes\n");
+    for (auto &name : names) {
+        if (name == "ugrid_api") {
+            ugrid_api(queue, pool);
+            continue;
+        }
+        if (name == "contact_api") {
+            contact_api(queue, pool);
+            continue;
+        }
+        Scene s;
+        WorldCInfo ci = game_world_cinfo(name == "gravity_action" ? v(0, 0, 0) : G);
+        s.world = HkWorld_CreateCInfo(&ci, nullptr);
+        HkWorld_MarkForWrite(s.world);
+        HkWorld_RegisterWithJobQueue(s.world, queue);
+        build(name, s);
+        FILE *tr = trace.empty() ? nullptr : std::fopen((trace + name + ".tsv").c_str(), "w");
+        if (tr)
+            std::fprintf(tr, "t_s\tx\ty\tz\tspeed\tvx\tvy\tvz\n");
+        std::vector<double> min_y(s.tracked.size(), 1e9), last_y(s.tracked.size()), peak(s.tracked.size(), -1e9), tpeak(s.tracked.size());
+        std::vector<int> rising(s.tracked.size()), bounces(s.tracked.size());
+        long steps = std::lround(seconds / dt);
+        for (long i = 0; i < steps; ++i) {
+            double t = i * dt;
+            if (s.drive)
+                s.drive(t);
+            step(s, queue, pool, dt);
+            for (size_t k = 0; k < s.tracked.size(); ++k) {
+                Vector3 p = HkRigidBody_GetCenterOfMassWorld(s.tracked[k]);
+                Vector3 vel = HkRigidBody_GetLinearVelocity(s.tracked[k]);
+                min_y[k] = std::min(min_y[k], double(p.Y));
+                // second local maximum of the height = the first bounce's top
+                if (i > 0 && p.Y > last_y[k] + 1e-4)
+                    rising[k] = 1;
+                else if (rising[k] && p.Y < last_y[k] - 1e-4) {
+                    rising[k] = 0;
+                    if (++bounces[k] == 1) {
+                        peak[k] = last_y[k];
+                        tpeak[k] = t;
+                    }
+                }
+                last_y[k] = p.Y;
+                if (tr && i % 6 == 5)
+                    std::fprintf(tr, "%.2f\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f\n", t + dt, p.X, p.Y, p.Z, len(vel), vel.X, vel.Y, vel.Z);
+            }
+        }
+        for (size_t k = 0; k < s.tracked.size(); ++k) {
+            Vector3 p = HkRigidBody_GetCenterOfMassWorld(s.tracked[k]);
+            std::printf("%s\t%zu\t%.2f\t%.3f\t%.3f\t%.3f\t%.3f\t%.3f\t%d\t%d\t%zu\t%s\n", name.c_str(), k, bounces[k] ? tpeak[k] : -1, bounces[k] ? peak[k] : 0,
+                        p.Y, p.X, len(HkRigidBody_GetLinearVelocity(s.tracked[k])), min_y[k], s.terrain.requests, s.terrain.requested_cells,
+                        s.terrain.threads.size(), s.check ? s.check().c_str() : "");
+        }
+        std::fflush(stdout);
+        if (tr)
+            std::fclose(tr);
+        // ponytail: worlds are leaked, one process runs a handful of scenes
+    }
+    return 0;
+}
