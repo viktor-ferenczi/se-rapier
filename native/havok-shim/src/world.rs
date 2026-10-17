@@ -210,6 +210,17 @@ impl World {
             prims,
         };
         b.backend_id = Some(self.backend.add_body(&desc));
+        if debug() {
+            eprintln!(
+                "[havok-shim] body {:p}: motion {} mass {:.0} prims {} layer {} at {:?}",
+                b as *const Body,
+                b.motion_type,
+                b.mass,
+                desc.prims.len(),
+                l,
+                b.pos
+            );
+        }
     }
 
     fn remove(&mut self, b: &mut Body) {
@@ -542,6 +553,13 @@ pub extern "C" fn HkWorld_InitMtStep(w: *mut c_void, _queue: *mut c_void, dt: f3
             b.rot = s.rot;
             b.lin_vel = s.lin_vel;
             b.ang_vel = s.ang_vel;
+            // Havok clamps to the body's maximum velocities; Rapier doesn't
+            let (lmax, amax) = (b.max_linear_velocity as f64, b.max_angular_velocity as f64);
+            if b.lin_vel.length() > lmax || b.ang_vel.length() > amax {
+                b.lin_vel = b.lin_vel.clamp_length_max(lmax);
+                b.ang_vel = b.ang_vel.clamp_length_max(amax);
+                wd.backend.set_velocity(id, b.lin_vel, b.ang_vel);
+            }
             b.sync_mem();
         }
     }
@@ -894,6 +912,9 @@ pub extern "C" fn HkRigidBody_UpdateShape(e: *mut c_void) -> i32 {
 
 #[no_mangle]
 pub extern "C" fn HkRigidBody_UpdateMotionType(e: *mut c_void, t: i32) {
+    if debug() {
+        eprintln!("[havok-shim] body {e:p}: motion type -> {t}");
+    }
     rebuild(e, |b| {
         b.motion_type = t as u8;
         if !b.world.is_null() {
