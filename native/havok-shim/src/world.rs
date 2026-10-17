@@ -127,6 +127,10 @@ pub struct Body {
     pub breakable: Option<f32>,
     /// Name from a loaded physics system (ragdoll bodies)
     name: Option<std::ffi::CString>,
+    /// HkRigidBody.EnableDeactivation: may it sleep
+    can_sleep: bool,
+    /// Activation listeners (HkActivationListener)
+    activation: Vec<*mut c_void>,
     /// Character construction info (HkCharacterRigidBodyCinfo)
     pub char_max_slope: f32,
     pub char_up: V3,
@@ -174,6 +178,8 @@ impl Body {
             cp_delay: u16::MAX,
             breakable: None,
             name: None,
+            can_sleep: true,
+            activation: vec![],
             char_max_slope: std::f32::consts::FRAC_PI_3,
             char_up: V3::Y,
         }
@@ -292,6 +298,7 @@ impl World {
             layer_mask: self.collides_with[l as usize],
             ccd: (QUALITY_MOVING..=QUALITY_BULLET).contains(&b.quality),
             user: b as *mut Body as u64,
+            can_sleep: b.can_sleep,
             prims,
         };
         b.backend_id = Some(self.backend.add_body(&desc));
@@ -722,6 +729,7 @@ pub extern "C" fn HkWorld_InitMtStep(w: *mut c_void, _queue: *mut c_void, dt: f3
     for (shape, cells) in requests {
         crate::voxels::request(shape, cells);
     }
+    let mut activations = vec![];
     let jobs = {
         let _g = lock();
         let wd = unsafe { world(w) };
@@ -784,6 +792,15 @@ pub extern "C" fn HkWorld_InitMtStep(w: *mut c_void, _queue: *mut c_void, dt: f3
                 let (lin, ang) = (b.mem.lin_vel, b.mem.ang_vel);
                 b.sync_mem();
                 (b.mem.lin_vel, b.mem.ang_vel) = (lin, ang);
+                // Sleeping bodies are inactive islands, and their listeners hear about it
+                if matches!(b.motion(), Motion::Dynamic) {
+                    let asleep = wd.backend.sleeping(id);
+                    let was = std::ptr::eq(b.mem.island, &INACTIVE);
+                    if asleep != was {
+                        b.mem.island = if asleep { &INACTIVE } else { &ACTIVE };
+                        activations.push((p, !asleep));
+                    }
+                }
             }
         }
         jobs
@@ -797,10 +814,107 @@ pub extern "C" fn HkWorld_InitMtStep(w: *mut c_void, _queue: *mut c_void, dt: f3
     }
     // Changes the contact callbacks made inside the step
     run_deferred();
+    for (b, active) in activations {
+        let listeners = unsafe { (*b).activation.clone() };
+        for l in listeners {
+            let l = unsafe { &*(l as *const ActivationListener) };
+            if let Some(cb) = if active {
+                l.on_activate
+            } else {
+                l.on_deactivate
+            } {
+                cb(l as *const ActivationListener as *mut c_void);
+            }
+        }
+    }
     jobs.events(&mut unsafe { world(w) }.contacts);
     let _g = lock();
     unsafe { world(w) }.contacts.forget(&jobs.removed);
     1
+}
+
+// ---- activation (sleeping) ----
+
+pub struct ActivationListener {
+    on_activate: Option<extern "C" fn(*mut c_void)>,
+    on_deactivate: Option<extern "C" fn(*mut c_void)>,
+}
+
+#[no_mangle]
+pub extern "C" fn HkActivationListener_Create(on: *mut c_void, off: *mut c_void) -> *mut c_void {
+    let f = |p: *mut c_void| {
+        (!p.is_null())
+            .then(|| unsafe { std::mem::transmute::<*mut c_void, extern "C" fn(*mut c_void)>(p) })
+    };
+    Box::into_raw(Box::new(ActivationListener {
+        on_activate: f(on),
+        on_deactivate: f(off),
+    })) as *mut c_void
+}
+
+#[no_mangle]
+pub extern "C" fn HkEntity_AddActivationListener(e: *mut c_void, l: *mut c_void) {
+    let _g = lock();
+    let b = unsafe { body(e) };
+    if !b.activation.contains(&l) {
+        b.activation.push(l);
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn HkEntity_RemoveActivationListener(e: *mut c_void, l: *mut c_void) {
+    let _g = lock();
+    unsafe { body(e).activation.retain(|x| *x != l) };
+}
+
+fn set_sleeping(e: *mut c_void, sleep: bool) {
+    defer_in_step!(set_sleeping(e, sleep));
+    let _g = lock();
+    let b = unsafe { body(e) };
+    if let (Some(id), false) = (b.backend_id, b.world.is_null()) {
+        unsafe { (*b.world).backend.set_sleeping(id, sleep) };
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn HkRigidBody_Activate(e: *mut c_void) {
+    set_sleeping(e, false)
+}
+
+#[no_mangle]
+pub extern "C" fn HkRigidBody_ActivateAsCriticalOperation(e: *mut c_void) {
+    set_sleeping(e, false)
+}
+
+#[no_mangle]
+pub extern "C" fn HkRigidBody_Deactivate(e: *mut c_void) {
+    set_sleeping(e, true)
+}
+
+#[no_mangle]
+pub extern "C" fn HkRigidBody_RequestDeactivation(e: *mut c_void) {
+    set_sleeping(e, true)
+}
+
+#[no_mangle]
+pub extern "C" fn HkRigidBody_GetIsActive(e: *mut c_void) -> i32 {
+    std::ptr::eq(unsafe { body(e).mem.island }, &ACTIVE) as i32
+}
+
+#[no_mangle]
+pub extern "C" fn HkRigidBody_GetEnableDeactivation(e: *mut c_void) -> i32 {
+    unsafe { body(e).can_sleep as i32 }
+}
+
+#[no_mangle]
+pub extern "C" fn HkRigidBody_SetEnableDeactivation(e: *mut c_void, v: u8) {
+    defer_in_step!(HkRigidBody_SetEnableDeactivation(e, v));
+    let _g = lock();
+    let b = unsafe { body(e) };
+    b.can_sleep = flag(v);
+    if let (Some(id), false) = (b.backend_id, b.world.is_null()) {
+        unsafe { (*b.world).backend.set_can_sleep(id, b.can_sleep) };
+    }
 }
 
 /// HkContactPointEvent.UpdateVelocities: takes the velocities the game wrote into the
@@ -955,6 +1069,7 @@ pub fn new_body(c: &Body) -> *mut c_void {
     b.filter_info = c.filter_info;
     b.quality = c.quality;
     b.cp_delay = c.cp_delay;
+    b.can_sleep = c.can_sleep;
     b.sync_mem();
     Box::into_raw(Box::new(b)) as *mut c_void
 }

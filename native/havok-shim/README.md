@@ -31,6 +31,8 @@ Environment variables until the plugin has settings (step 10):
 |---|---|---|
 | `HAVOK_SHIM_GRID_FRICTION` | 1.1 | Friction factor between non-voxel bodies (Havok's grids hold on a 28 degree grid ramp) |
 | `HAVOK_SHIM_VOXEL_SPEED_FRICTION` | 0.35 | On voxels, sliding friction grows by this per m/s of speed (at most 3 times): Havok's terrain brakes fast grids |
+| `HAVOK_SHIM_SLEEP_SPEED` | 0.1 | Bodies slower than this (m/s at their farthest point) for `HAVOK_SHIM_SLEEP_SECONDS` fall asleep; negative: never |
+| `HAVOK_SHIM_SLEEP_SECONDS` | 1.0 | See above |
 | `HAVOK_SHIM_BREAK_CAP` | 1 | 0 turns off the impulse cap at the break-off limit (a contact that would break is dropped for the step and the limit's impulse applied instead, as Havok clips it) |
 | `HAVOK_SHIM_BREAK_POINTS` | 1 | Contact points a break-off parts callback reports, the deepest first; the game deforms the grid at each |
 
@@ -101,12 +103,12 @@ Works: model collision loading, world creation with the game's solver settings
 (iterations times microsteps become Rapier solver iterations), rigid bodies with their
 shapes, mass properties, gravity actions and collision layers, the multithreaded step
 entry points, fixed and hinge joints with velocity motors, constraint listeners, voxel
-collision, contact events and collision damage, the character controller and the
-ragdoll. Run through the SE1-0172 `havok_bench` (scenes built the way the game builds
-them, through the C ABI), it reproduces the standalone Rapier results.
+collision, contact events and collision damage with the impulse cap at the break-off
+limit, the character controller, the ragdoll, and sleeping (deactivation) with the
+activation listeners. Run through the SE1-0172 `havok_bench` (scenes built the way the
+game builds them, through the C ABI), it reproduces the standalone Rapier results.
 
 Stubbed: ray casts and penetration queries (nothing is ever hit), phantoms (no
-triggers), wheels, malleable and other constraint types, ragdoll joint limits, the
-impulse clipping at the break-off limit, deactivation, and every function in
-`generated.rs`. Convex transform shapes ignore their scale, which is 1 in every vanilla
-model.
+triggers), wheels, malleable and other constraint types, ragdoll joint limits, and
+every function in `generated.rs`. Convex transform shapes ignore their scale, which is
+1 in every vanilla model.

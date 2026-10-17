@@ -4,14 +4,6 @@ use crate::abi::*;
 use std::ffi::{c_char, c_void};
 
 #[no_mangle]
-pub extern "C" fn HkActivationListener_Create(
-    _onActivate: *mut c_void,
-    _onDeactivate: *mut c_void,
-) -> *mut c_void {
-    stub("HkActivationListener_Create");
-    placeholder("HkActivationListener_Create")
-}
-#[no_mangle]
 pub extern "C" fn HkBallAndSocketConstraintData_Create() -> *mut c_void {
     stub("HkBallAndSocketConstraintData_Create");
     placeholder("HkBallAndSocketConstraintData_Create")
@@ -1100,17 +1092,6 @@ pub extern "C" fn HkEasePenetrationAction_SetInitialAllowedPenetrationDepthMulti
     stub("HkEasePenetrationAction_SetInitialAllowedPenetrationDepthMultiplier");
 }
 #[no_mangle]
-pub extern "C" fn HkEntity_AddActivationListener(_instance: *mut c_void, _listener: *mut c_void) {
-    stub("HkEntity_AddActivationListener");
-}
-#[no_mangle]
-pub extern "C" fn HkEntity_RemoveActivationListener(
-    _instance: *mut c_void,
-    _listener: *mut c_void,
-) {
-    stub("HkEntity_RemoveActivationListener");
-}
-#[no_mangle]
 pub extern "C" fn HKEntity_AddEntityListener(_instance: *mut c_void, _listener: *mut c_void) {
     stub("HKEntity_AddEntityListener");
 }
@@ -1162,27 +1143,6 @@ pub extern "C" fn HkRigidBody_SetRotation(_instance: *mut c_void, _value: Quater
 #[no_mangle]
 pub extern "C" fn HkRigidBody_SetPosition(_instance: *mut c_void, _value: Vector3) {
     stub("HkRigidBody_SetPosition");
-}
-#[no_mangle]
-pub extern "C" fn HkRigidBody_Activate(_instance: *mut c_void) {
-    stub("HkRigidBody_Activate");
-}
-#[no_mangle]
-pub extern "C" fn HkRigidBody_ActivateAsCriticalOperation(_instance: *mut c_void) {
-    stub("HkRigidBody_ActivateAsCriticalOperation");
-}
-#[no_mangle]
-pub extern "C" fn HkRigidBody_Deactivate(_instance: *mut c_void) {
-    stub("HkRigidBody_Deactivate");
-}
-#[no_mangle]
-pub extern "C" fn HkRigidBody_GetIsActive(_instance: *mut c_void) -> i32 {
-    stub("HkRigidBody_GetIsActive");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkRigidBody_RequestDeactivation(_instance: *mut c_void) {
-    stub("HkRigidBody_RequestDeactivation");
 }
 #[no_mangle]
 pub extern "C" fn HkEntityListener_Create(
@@ -1901,15 +1861,6 @@ pub extern "C" fn HkRigidBody_PredictRigidBodyMatrix(
 ) -> Matrix {
     stub("HkRigidBody_PredictRigidBodyMatrix");
     unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkRigidBody_GetEnableDeactivation(_instance: *mut c_void) -> i32 {
-    stub("HkRigidBody_GetEnableDeactivation");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkRigidBody_SetEnableDeactivation(_instance: *mut c_void, _value: u8) {
-    stub("HkRigidBody_SetEnableDeactivation");
 }
 #[no_mangle]
 pub extern "C" fn HkRigidBody_SetMarkedForVelocityRecompute(_instance: *mut c_void, _value: u8) {

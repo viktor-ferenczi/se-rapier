@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using HarmonyLib;
 using Sandbox.Engine.Voxels;
+using Sandbox.Game;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Character;
 using Sandbox.Game.Entities.Planet;
@@ -11,6 +12,7 @@ using Sandbox.Game.World;
 using Sandbox.ModAPI;
 using VRage;
 using VRage.Game;
+using VRage.Game.Components;
 using VRage.Game.Entity;
 using VRage.ObjectBuilders;
 using VRage.Plugins;
@@ -320,6 +322,7 @@ public static class Scenarios
             "slide_small" => new SlideSmall(),
             "grid_slide" => new GridSlide(),
             "char_ramp" => new CharRamp(),
+            "wake" => new Wake(),
             _ when name.StartsWith("ramp") => new Ramp(double.Parse(name.Substring(4))),
             _ => null,
         };
@@ -341,6 +344,78 @@ public static class Scenarios
         {
             var half = ny * (size == MyCubeSize.Large ? 2.5 : 0.5) / 2;
             Grid(size, nx, ny, nz, Surface + Up * (half + drop + 1));
+        }
+    }
+
+    // A small grid at rest on the terrain, woken in turn by an impulse, a grid dropped on
+    // it, a removed block, a nearby explosion and a thruster-like force; logs whether it
+    // is active and how fast it moves
+    private class Wake : Scenario
+    {
+        protected override double Duration => 30;
+        private MyCubeGrid g;
+        private readonly HashSet<int> done = new();
+        private double nextLog;
+
+        protected override void Setup() => g = Grid(MyCubeSize.Small, 3, 1, 3, Surface + Up * 0.4);
+
+        private bool Once(double t, double at, int id) => t >= at && done.Add(id);
+
+        protected override void Step(double t)
+        {
+            var p = g.Physics;
+            if (p == null)
+                return;
+            if (Once(t, 5, 1))
+            {
+                p.AddForce(
+                    MyPhysicsForceType.APPLY_WORLD_IMPULSE_AND_WORLD_ANGULAR_IMPULSE,
+                    (Vector3)(Up * 200),
+                    p.CenterOfMassWorld,
+                    null
+                );
+                Plugin.Log("wake: impulse");
+            }
+            if (Once(t, 10, 2))
+            {
+                Grid(MyCubeSize.Small, 1, 1, 1, p.CenterOfMassWorld + Up * 3);
+                Plugin.Log("wake: dropped a block on it");
+            }
+            if (Once(t, 15, 3))
+            {
+                g.RazeBlock(new Vector3I(0, 0, 0));
+                Plugin.Log("wake: removed a block");
+            }
+            if (Once(t, 20, 4))
+            {
+                var info = new MyExplosionInfo(
+                    0,
+                    0,
+                    new BoundingSphereD(p.CenterOfMassWorld + Tangent * 6, 8),
+                    MyExplosionTypeEnum.WARHEAD_EXPLOSION_02,
+                    false
+                )
+                {
+                    ExplosionFlags = MyExplosionFlags.APPLY_FORCE_AND_DAMAGE,
+                    StrengthImpulse = 50,
+                };
+                MyExplosions.AddExplosion(ref info);
+                Plugin.Log("wake: explosion 6 m away");
+            }
+            if (t >= 25 && t < 26)
+                p.AddForce(
+                    MyPhysicsForceType.ADD_BODY_FORCE_AND_BODY_TORQUE,
+                    (Vector3)(Up * 0) + new Vector3(0, 0, -2000),
+                    null,
+                    null
+                );
+            if (t >= nextLog)
+            {
+                nextLog += 0.25;
+                Plugin.Log(
+                    $"wake t {t:F2} active {p.IsActive} speed {p.LinearVelocity.Length():F4} angular {p.AngularVelocity.Length():F4}"
+                );
+            }
         }
     }
 

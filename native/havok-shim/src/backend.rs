@@ -81,6 +81,8 @@ pub struct BodyDesc {
     pub ccd: bool,
     /// Opaque value contacts report for this body (the ABI layer's body address)
     pub user: u64,
+    /// Whether the body may fall asleep when it comes to rest
+    pub can_sleep: bool,
     pub prims: Vec<Prim>,
 }
 
@@ -177,6 +179,10 @@ pub trait Backend: Send {
     /// The touching pairs whose bodies `want` accepts, after the step
     fn contacts(&self, want: &dyn Fn(u64, u64) -> bool, out: &mut Vec<PairContacts>);
     fn state(&self, id: u64) -> BodyState;
+    fn sleeping(&self, id: u64) -> bool;
+    /// Puts a body to sleep or wakes it
+    fn set_sleeping(&mut self, id: u64, sleep: bool);
+    fn set_can_sleep(&mut self, id: u64, can: bool);
     /// Sweeps a body's shape by `dir * dist` against the rest of the world: the body it
     /// hits first (its `user` value), the hit point and the normal there, and how far
     fn sweep(&self, id: u64, dir: V3, dist: f64) -> Option<(u64, V3, V3, f64)>;
@@ -272,6 +278,19 @@ fn seam_normal(
 const FACE_COS: f64 = 0.999;
 /// A tilted normal within 60 degrees of the pair's face normal is snapped to it
 const SEAM_COS: f64 = 0.5;
+
+/// Speed below which a body falls asleep after `sleep_seconds`, HAVOK_SHIM_SLEEP_SPEED
+/// (m/s at the body's farthest point, a step 10 parameter)
+pub fn sleep_speed() -> f64 {
+    static K: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *K.get_or_init(|| env_param("HAVOK_SHIM_SLEEP_SPEED", 0.1))
+}
+
+/// HAVOK_SHIM_SLEEP_SECONDS: how long a body stays slow before it sleeps
+pub fn sleep_seconds() -> f64 {
+    static K: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *K.get_or_init(|| env_param("HAVOK_SHIM_SLEEP_SECONDS", 1.0))
+}
 
 /// Tangential speed at a contact above which it counts as sliding (kinetic friction)
 const SLIP_SPEED: f64 = 0.05;
@@ -534,13 +553,19 @@ impl Backend for RapierBackend {
             .angvel(d.ang_vel)
             .linear_damping(d.linear_damping)
             .angular_damping(d.angular_damping)
-            .ccd_enabled(d.ccd && d.motion == Motion::Dynamic);
+            .ccd_enabled(d.ccd && d.motion == Motion::Dynamic)
+            .can_sleep(d.can_sleep && d.motion != Motion::Character);
         if matches!(d.motion, Motion::Dynamic | Motion::Character) && d.mass > 0.0 {
             let inertia = d.inertia.max(V3::splat(1e-6));
             builder =
                 builder.additional_mass_properties(MassProperties::new(d.com, d.mass, inertia));
         }
         let handle = self.w.bodies.insert(builder);
+        if let Some(b) = self.w.bodies.get_mut(handle) {
+            let a = b.activation_mut();
+            a.normalized_linear_threshold = if d.can_sleep { sleep_speed() } else { -1.0 };
+            a.time_until_sleep = sleep_seconds();
+        }
         let groups = InteractionGroups::new(
             Group::from_bits_truncate(1 << d.layer),
             Group::from_bits_truncate(d.layer_mask),
@@ -670,7 +695,8 @@ impl Backend for RapierBackend {
             .get(&id)
             .and_then(|e| self.w.bodies.get_mut(e.handle))
         {
-            b.add_force(force, true);
+            // Gravity mustn't keep a resting body awake
+            b.add_force(force, false);
         }
     }
 
@@ -794,6 +820,41 @@ impl Backend for RapierBackend {
                 ang_vel: b.angvel(),
             },
             None => BodyState::default(),
+        }
+    }
+
+    fn sleeping(&self, id: u64) -> bool {
+        self.bodies
+            .get(&id)
+            .and_then(|e| self.w.bodies.get(e.handle))
+            .is_some_and(|b| b.is_sleeping())
+    }
+
+    fn set_sleeping(&mut self, id: u64, sleep: bool) {
+        if let Some(b) = self
+            .bodies
+            .get(&id)
+            .and_then(|e| self.w.bodies.get_mut(e.handle))
+        {
+            if sleep {
+                b.sleep();
+            } else {
+                b.wake_up(true);
+            }
+        }
+    }
+
+    fn set_can_sleep(&mut self, id: u64, can: bool) {
+        if let Some(b) = self
+            .bodies
+            .get(&id)
+            .and_then(|e| self.w.bodies.get_mut(e.handle))
+        {
+            let a = b.activation_mut();
+            a.normalized_linear_threshold = if can { sleep_speed() } else { -1.0 };
+            if !can {
+                b.wake_up(true);
+            }
         }
     }
 
