@@ -50,6 +50,8 @@ pub enum Kind {
         child: *mut Shape,
         t: V3,
         q: Q,
+        /// hkpConvexTransformShape (true) or hkpTransformShape (false)
+        convex: bool,
     },
     List {
         children: Vec<*mut Shape>,
@@ -132,7 +134,10 @@ pub fn shape_type(s: &Shape) -> i32 {
         Kind::Cylinder { .. } => ty::CYLINDER,
         Kind::Convex { .. } => ty::CONVEX_VERTICES,
         Kind::Translate { .. } => ty::CONVEX_TRANSLATE,
-        Kind::Transform { .. } => ty::CONVEX_TRANSFORM,
+        // Havok reports a plain HkTransformShape (debris, welded bodies) as Transform and
+        // not convex, and the game branches on the type, so keep the two apart.
+        Kind::Transform { convex: true, .. } => ty::CONVEX_TRANSFORM,
+        Kind::Transform { convex: false, .. } => ty::TRANSFORM,
         Kind::List { .. } => ty::LIST,
         Kind::Grid { .. } => ty::USER0,
         Kind::Bv { .. } => ty::BV,
@@ -193,7 +198,7 @@ pub fn flatten(p: *mut Shape, pos: V3, rot: Q, out: &mut Vec<Prim>) {
             },
         }),
         Kind::Translate { child, t } => flatten(*child, pos + rot * *t, rot, out),
-        Kind::Transform { child, t, q } => flatten(*child, pos + rot * *t, rot * *q, out),
+        Kind::Transform { child, t, q, .. } => flatten(*child, pos + rot * *t, rot * *q, out),
         Kind::List { children } => children.iter().for_each(|c| flatten(*c, pos, rot, out)),
         Kind::Grid { blocks, .. } => blocks
             .iter()
@@ -362,6 +367,7 @@ pub extern "C" fn HkConvexTransformShape_CreateTranslated(
             child: child as *mut Shape,
             t: v3(t),
             q: q(r),
+            convex: true,
         },
         radius,
     )
@@ -384,6 +390,7 @@ pub extern "C" fn HkConvexTransformShape_Create(
             child: child as *mut Shape,
             t,
             q: r,
+            convex: true,
         },
         radius,
     )
@@ -400,6 +407,7 @@ pub extern "C" fn HkTransformShape_CreateWithTranslation(
             child: child as *mut Shape,
             t: v3(t),
             q: q(r),
+            convex: false,
         },
         0.0,
     )

@@ -481,6 +481,7 @@ impl Reader<'_> {
                     child: child(o)?,
                     t: V3::new(t[0] as f64, t[1] as f64, t[2] as f64),
                     q,
+                    convex: true,
                 },
                 r,
             )

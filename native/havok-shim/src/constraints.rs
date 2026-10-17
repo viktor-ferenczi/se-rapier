@@ -253,6 +253,11 @@ pub extern "C" fn HkVelocityConstraintMotor_Create(target: f32, max_force: f32) 
 pub extern "C" fn HkVelocityConstraintMotor_SetVelocityTarget(m: *mut c_void, v: f32) {
     let _g = BIG.lock().unwrap();
     unsafe { (*(m as *mut Motor)).target = v as f64 };
+    refresh_motor(m);
+}
+
+/// Pushes a changed motor to the joints using it. Caller holds BIG.
+fn refresh_motor(m: *mut c_void) {
     for &p in LIVE.lock().unwrap().iter() {
         let c = unsafe { constraint(p as *mut c_void) };
         if let (Some(j), Some(dd)) = (c.joint, unsafe { data(c.data) }) {
@@ -272,6 +277,7 @@ pub extern "C" fn HkVelocityConstraintMotor_GetVelocityTarget(m: *mut c_void) ->
 pub extern "C" fn HkLimitedForceConstraintMotor_SetMaxForce(m: *mut c_void, v: f32) {
     let _g = BIG.lock().unwrap();
     unsafe { (*(m as *mut Motor)).max_force = v as f64 };
+    refresh_motor(m);
 }
 
 #[no_mangle]
