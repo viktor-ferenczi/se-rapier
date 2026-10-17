@@ -283,12 +283,14 @@ fn env_param(name: &str, default: f64) -> f64 {
         .unwrap_or(default)
 }
 
-/// Kinetic over static friction between non-voxel bodies, HAVOK_SHIM_KINETIC_FRICTION
-/// (a step 10 engine parameter). The in-game grid_slide (a small grid pushed along a
-/// static grid) stops where Havok's does with 1.
-fn kinetic_friction() -> f64 {
+/// Friction factor between non-voxel bodies, HAVOK_SHIM_GRID_FRICTION (a step 10 engine
+/// parameter): Havok's grids hold on a static grid ramp of 28 degrees and slide at 30
+/// (the in-game ramp scenes), where the coefficient alone (0.5) gives 26.6 degrees, and
+/// a small grid pushed along a static grid at 10 m/s stops after 9.8 m where 1.1 gives
+/// 9.3.
+fn grid_friction() -> f64 {
     static K: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-    *K.get_or_init(|| env_param("HAVOK_SHIM_KINETIC_FRICTION", 1.0))
+    *K.get_or_init(|| env_param("HAVOK_SHIM_GRID_FRICTION", 1.1))
 }
 
 /// Extra friction per m/s of sliding speed on voxels, HAVOK_SHIM_VOXEL_SPEED_FRICTION
@@ -304,19 +306,11 @@ fn voxel_speed_friction() -> f64 {
 
 const VOXEL_FRICTION_MAX: f64 = 3.0;
 
-/// Static friction factor between non-voxel bodies, HAVOK_SHIM_STATIC_FRICTION (step
-/// 10): Havok's grids hold on a static grid ramp of 28 degrees and slide at 30 (the
-/// in-game ramp scenes), where the coefficient alone (0.5) gives 26.6 degrees.
-fn static_friction() -> f64 {
-    static K: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-    *K.get_or_init(|| env_param("HAVOK_SHIM_STATIC_FRICTION", 1.1))
-}
-
 fn kinetic_factor(voxel: bool, speed: f64) -> f64 {
     if voxel {
         (1.0 + voxel_speed_friction() * speed).min(VOXEL_FRICTION_MAX)
     } else {
-        kinetic_friction()
+        grid_friction()
     }
 }
 
@@ -402,7 +396,7 @@ impl PhysicsHooks for Hooks<'_> {
         } else if voxel {
             mat.friction
         } else {
-            mat.friction * static_friction()
+            mat.friction * grid_friction()
         };
         *m.restitution = mat.restitution;
         if !mat.enabled {
