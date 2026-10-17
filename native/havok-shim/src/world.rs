@@ -4,6 +4,8 @@
 use crate::abi::*;
 use crate::backend::{Backend, BodyDesc, Motion, RapierBackend, Q, V3};
 use crate::shapes::{decompose, flatten, q, to_v3, v3, Shape};
+use crate::voxels::{ugrid, Cell};
+use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CString};
 use std::sync::Mutex;
 
@@ -50,6 +52,10 @@ const MT_KEYFRAMED: u8 = 4;
 const MT_FIXED: u8 = 5;
 const MT_CHARACTER: u8 = 7;
 
+// HkCollidableQualityType
+const QUALITY_MOVING: i32 = 4;
+const QUALITY_BULLET: i32 = 6;
+
 #[repr(C)]
 pub struct Body {
     mem: EntityMem,
@@ -71,7 +77,10 @@ pub struct Body {
     friction: f64,
     restitution: f64,
     filter_info: u32,
+    quality: i32,
     gravity: *mut GravityAction,
+    /// Voxel bodies: the collider of each non-empty cell
+    voxel_parts: HashMap<Cell, u64>,
 }
 
 impl Body {
@@ -109,7 +118,9 @@ impl Body {
             friction: 0.5,
             restitution: 0.4,
             filter_info: 0,
+            quality: QUALITY_MOVING,
             gravity: std::ptr::null_mut(),
+            voxel_parts: HashMap::new(),
         }
     }
 
@@ -205,9 +216,14 @@ impl World {
             restitution: b.restitution,
             layer: l,
             layer_mask: self.collides_with[l as usize],
+            ccd: (QUALITY_MOVING..=QUALITY_BULLET).contains(&b.quality),
             prims,
         };
         b.backend_id = Some(self.backend.add_body(&desc));
+        if let Some(g) = unsafe { ugrid(b.shape as *mut c_void) } {
+            let cells: Vec<Cell> = g.lock().unwrap().cells.keys().copied().collect();
+            self.sync_cells(b, &cells);
+        }
         if debug() {
             eprintln!(
                 "[havok-shim] body {:p}: motion {} mass {:.0} prims {} layer {} at {:?}",
@@ -223,7 +239,124 @@ impl World {
 
     fn remove(&mut self, b: &mut Body) {
         if let Some(id) = b.backend_id.take() {
+            for (_, part) in b.voxel_parts.drain() {
+                self.backend.remove_part(part);
+            }
             self.backend.remove_body(id);
+        }
+    }
+
+    /// Brings the colliders of a voxel body's `cells` in line with its uniform grid.
+    fn sync_cells(&mut self, b: &mut Body, cells: &[Cell]) {
+        let (Some(id), Some(g)) = (b.backend_id, unsafe { ugrid(b.shape as *mut c_void) }) else {
+            return;
+        };
+        let g = g.lock().unwrap();
+        for c in cells {
+            if let Some(part) = b.voxel_parts.remove(c) {
+                self.backend.remove_part(part);
+            }
+            let child = g.cells.get(c).copied().unwrap_or(0) as *mut Shape;
+            if child.is_null() {
+                continue;
+            }
+            let mut prims = vec![];
+            flatten(child, V3::ZERO, Q::IDENTITY, &mut prims);
+            if let Some(part) = prims.first().and_then(|p| self.backend.add_part(id, p)) {
+                b.voxel_parts.insert(*c, part);
+            }
+        }
+    }
+
+    /// Before the step: asks for the missing voxel cells that the swept AABB of a dynamic
+    /// body overlaps (Havok asks from its collision detection), counts cell hits, and
+    /// returns the requests to make once BIG is released.
+    fn voxel_requests(&mut self, dt: f64) -> Vec<(*mut Shape, Vec<Cell>)> {
+        let voxels: Vec<*mut Body> = self
+            .bodies
+            .iter()
+            .copied()
+            .filter(|b| unsafe {
+                ugrid((**b).shape as *mut c_void).is_some() && (**b).backend_id.is_some()
+            })
+            .collect();
+        if voxels.is_empty() {
+            return vec![];
+        }
+        let mut boxes = vec![];
+        for &p in &self.bodies {
+            let b = unsafe { &*p };
+            if b.motion() != Motion::Dynamic && b.motion_type != MT_CHARACTER {
+                continue;
+            }
+            if let Some((lo, hi)) = b.backend_id.and_then(|id| self.backend.aabb(id)) {
+                // the distance covered this step, plus Havok's collision tolerance
+                let sweep = b.lin_vel * dt;
+                let m = V3::splat(0.1);
+                boxes.push((lo.min(lo + sweep) - m, hi.max(hi + sweep) + m));
+            }
+        }
+        let mut out = vec![];
+        for vb in voxels {
+            let vb = unsafe { &*vb };
+            let g = unsafe { ugrid(vb.shape as *mut c_void) }.unwrap();
+            let mut g = g.lock().unwrap();
+            let inv = vb.rot.inverse();
+            let mut missing = vec![];
+            let mut seen = std::collections::HashSet::new();
+            for (lo, hi) in &boxes {
+                let (mut a, mut z) = ([f64::MAX; 3], [f64::MIN; 3]);
+                for i in 0..8 {
+                    let corner = V3::new(
+                        if i & 1 == 0 { lo.x } else { hi.x },
+                        if i & 2 == 0 { lo.y } else { hi.y },
+                        if i & 4 == 0 { lo.z } else { hi.z },
+                    );
+                    let l = inv * (corner - vb.pos);
+                    for (k, v) in [l.x, l.y, l.z].into_iter().enumerate() {
+                        a[k] = a[k].min(v);
+                        z[k] = z[k].max(v);
+                    }
+                }
+                let Some((min, max)) = g.overlapping(a, z) else {
+                    continue;
+                };
+                for x in min[0]..=max[0] {
+                    for y in min[1]..=max[1] {
+                        for zc in min[2]..=max[2] {
+                            let c = [x, y, zc];
+                            match g.cells.get(&c) {
+                                Some(0) => {}
+                                Some(_) => g.hits += 1,
+                                None => {
+                                    if seen.insert(c) {
+                                        missing.push(c)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if !missing.is_empty() && g.request.is_some() {
+                out.push((vb.shape, missing));
+            }
+        }
+        out
+    }
+
+    /// Updates the colliders of every voxel body whose grid changed.
+    fn sync_voxels(&mut self) {
+        let bodies = self.bodies.clone();
+        for p in bodies {
+            let b = unsafe { &mut *p };
+            let Some(g) = (unsafe { ugrid(b.shape as *mut c_void) }) else {
+                continue;
+            };
+            let dirty: Vec<Cell> = g.lock().unwrap().dirty.drain().collect();
+            if !dirty.is_empty() {
+                self.sync_cells(b, &dirty);
+            }
         }
     }
 
@@ -531,8 +664,17 @@ pub extern "C" fn HkRigidBody_RemoveFromWorld(e: *mut c_void) {
 /// the whole step happens here.
 #[no_mangle]
 pub extern "C" fn HkWorld_InitMtStep(w: *mut c_void, _queue: *mut c_void, dt: f32) -> i32 {
+    let requests = {
+        let _g = BIG.lock().unwrap();
+        unsafe { world(w) }.voxel_requests(dt as f64)
+    };
+    // The game builds the cells from worker threads, which call back into the shim.
+    for (shape, cells) in requests {
+        crate::voxels::request(shape, cells);
+    }
     let _g = BIG.lock().unwrap();
     let wd = unsafe { world(w) };
+    wd.sync_voxels();
     for &p in &wd.bodies {
         let b = unsafe { &mut *p };
         if let (Some(id), false) = (b.backend_id, b.gravity.is_null()) {
@@ -657,6 +799,7 @@ cinfo_setter!(
     HkMassProperties,
     |b, v| set_mass_props(b, &v)
 );
+cinfo_setter!(HkRigidBodyCinfo_SetQualityType, i32, |b, v| b.quality = v);
 cinfo_setter!(HkRigidBodyCinfo_SetCenterOfMass, Vector3, |b, v| b.com =
     v3(v));
 
@@ -690,6 +833,7 @@ fn new_body(c: &Body) -> *mut c_void {
     b.friction = c.friction;
     b.restitution = c.restitution;
     b.filter_info = c.filter_info;
+    b.quality = c.quality;
     b.sync_mem();
     Box::into_raw(Box::new(b)) as *mut c_void
 }
@@ -758,6 +902,7 @@ pub extern "C" fn HkRigidBody_SetTransform(e: *mut c_void, m: Matrix) {
 
 #[no_mangle]
 pub extern "C" fn HkRigidBody_SetLinearVelocity(e: *mut c_void, v: Vector3) {
+    trace("HkRigidBody_SetLinearVelocity", format_args!("{e:p} {v:?}"));
     with_body(e, |b| b.lin_vel = v3(v))
 }
 
@@ -794,6 +939,10 @@ pub extern "C" fn HkRigidBody_GetRotation(e: *mut c_void) -> Quaternion {
 
 #[no_mangle]
 pub extern "C" fn HkRigidBody_ApplyForce(e: *mut c_void, time: f32, force: Vector3) {
+    trace(
+        "HkRigidBody_ApplyForce",
+        format_args!("{e:p} {time} {force:?}"),
+    );
     impulse(e, v3(force) * time as f64, None, false)
 }
 
@@ -809,6 +958,10 @@ pub extern "C" fn HkRigidBody_ApplyForceToPoint(
 
 #[no_mangle]
 pub extern "C" fn HkRigidBody_ApplyLinearImpulse(e: *mut c_void, imp: Vector3) {
+    trace(
+        "HkRigidBody_ApplyLinearImpulse",
+        format_args!("{e:p} {imp:?}"),
+    );
     impulse(e, v3(imp), None, false)
 }
 
@@ -850,11 +1003,16 @@ pub extern "C" fn HkRigidBody_GetMass(e: *mut c_void) -> f32 {
 
 #[no_mangle]
 pub extern "C" fn HkRigidBody_SetMass(e: *mut c_void, m: f32) {
+    trace("HkRigidBody_SetMass", format_args!("{e:p} {m}"));
     rebuild(e, |b| b.mass = m as f64)
 }
 
 #[no_mangle]
 pub extern "C" fn HkRigidBody_SetMassProperties(e: *mut c_void, m: HkMassProperties) {
+    trace(
+        "HkRigidBody_SetMassProperties",
+        format_args!("{e:p} {}", m.mass),
+    );
     rebuild(e, |b| set_mass_props(b, &m))
 }
 
@@ -901,7 +1059,11 @@ pub extern "C" fn HkRigidBody_SetShape(e: *mut c_void, s: *mut c_void) -> i32 {
 
 #[no_mangle]
 pub extern "C" fn HkRigidBody_UpdateShape(e: *mut c_void) -> i32 {
-    rebuild(e, |_| {});
+    // Voxel bodies keep their cell colliders up to date before every step; the game calls
+    // this whenever a cell changes.
+    if unsafe { ugrid(body(e).shape as *mut c_void).is_none() } {
+        rebuild(e, |_| {});
+    }
     1
 }
 
@@ -1019,6 +1181,10 @@ pub extern "C" fn HkRigidBody_GetGravityAction(
 
 #[no_mangle]
 pub extern "C" fn HkRigidBody_AddGravityAction(e: *mut c_void, action: *mut c_void) {
+    trace(
+        "HkRigidBody_AddGravityAction",
+        format_args!("{e:p} {action:p}"),
+    );
     let _g = BIG.lock().unwrap();
     let b = unsafe { body(e) };
     b.gravity = action as *mut GravityAction;
@@ -1038,6 +1204,7 @@ pub extern "C" fn HkRigidBody_GetGravity(action: *mut c_void) -> Vector3 {
 
 #[no_mangle]
 pub extern "C" fn HkRigidBody_SetGravity(action: *mut c_void, g: Vector3) {
+    trace("HkRigidBody_SetGravity", format_args!("{action:p} {g:?}"));
     let _g = BIG.lock().unwrap();
     unsafe { (*(action as *mut GravityAction)).gravity = v3(g) };
 }

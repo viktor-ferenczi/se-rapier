@@ -562,15 +562,6 @@ pub fn load(data: &[u8]) -> R<Vec<*mut Shape>> {
     r.body_shapes()
 }
 
-/// HavokWrapper's HkManagedIntermediateBuffer.Native (Pack = 1)
-#[repr(C, packed)]
-struct IntermediateBuffer {
-    buffer: *mut c_void,
-    capacity: i32,
-    size: i32,
-    unmanaged: u8,
-}
-
 #[no_mangle]
 pub extern "C" fn HkShapeLoader_LoadShapesListFromBuffer(
     len: i32,
@@ -589,23 +580,8 @@ pub extern "C" fn HkShapeLoader_LoadShapesListFromBuffer(
             return 0;
         }
     };
-    let b = unsafe { &mut *(buf as *mut IntermediateBuffer) };
-    let need = shapes.len() * std::mem::size_of::<*mut Shape>();
-    let target = if need as i32 <= b.capacity {
-        b.buffer as *mut *mut Shape
-    } else {
-        b.unmanaged = 1;
-        Box::into_raw(shapes.clone().into_boxed_slice()) as *mut *mut Shape
-    };
-    unsafe { std::ptr::copy_nonoverlapping(shapes.as_ptr(), target, shapes.len()) };
-    b.buffer = target as *mut c_void;
-    b.size = need as i32;
+    crate::grid::write_shapes(buf, &shapes);
     1
-}
-
-#[no_mangle]
-pub extern "C" fn HkIntermediateBuffer_ReleaseUnmanaged(_p: *mut c_void) {
-    // The boxed slice's length isn't known here; leaked on purpose (rare: over 8 shapes).
 }
 
 #[cfg(test)]

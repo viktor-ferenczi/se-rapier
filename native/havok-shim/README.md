@@ -20,7 +20,8 @@ The release profile uses fat LTO, one codegen unit and no debug info, and
 match the released ones.
 
 Setting `HAVOK_SHIM_DEBUG` (to any value) logs body creation and motion type changes to
-stderr.
+stderr. `HAVOK_SHIM_TRACE=<n>` logs the first n calls of each traced export (velocity,
+force, impulse, mass and gravity setters) with their arguments.
 
 ## Build and release
 
@@ -42,9 +43,16 @@ version string (`<crate version>-dev` for local builds).
 
 - `abi.rs`: the value types as HavokWrapper marshals them, stub logging.
 - `shapes.rs`: Havok shape objects (box, sphere, capsule, cylinder, convex vertices,
-  convex translate and transform, list, Keen's grid shape, BV, static compound,
-  compressed mesh) and the mass property computations, plus flattening a shape tree
-  into backend primitives.
+  convex translate and transform, list, BV, static compound, compressed mesh) and the
+  mass property computations, plus flattening a shape tree into backend primitives with
+  the shape keys contact events report.
+- `grid.rs`: Keen's `HkGridShape`, the shape of a cube grid: blocks added and removed by
+  cell, and the shape keys and buffers the game reads back.
+- `voxels.rs`: Keen's `HkUniformGridShape` of 8 m voxel cells. Its bookkeeping (missing,
+  hit and invalidated cells) returns what Havok returns. Before each step the world asks
+  the game, through its blocking request handler, for the missing cells that dynamic
+  bodies are about to reach, and every non-empty cell becomes a trimesh collider of the
+  voxel body.
 - `world.rs`: worlds, rigid bodies, construction info, gravity actions, the group
   filter, the character body, and the step. HavokWrapper reads entity transform,
   rotation, velocities, motion type, island and world straight from native memory;
@@ -69,13 +77,12 @@ version string (`<crate version>-dev` for local builds).
 Works: model collision loading, world creation with the game's solver settings (iterations times microsteps
 become Rapier solver iterations), rigid bodies with their shapes, mass properties,
 gravity actions and collision layers, the multithreaded step entry points, fixed and
-hinge joints with velocity motors, constraint listeners. Run through the SE1-0172
+hinge joints with velocity motors, constraint listeners, voxel collision. Run through the SE1-0172
 `havok_bench` (scenes built the way the game builds them, through the C ABI), it
 reproduces the standalone Rapier results.
 
 Stubbed: contact point and collision callbacks (no collision damage, no sounds), ray
-casts and penetration queries (nothing is ever hit), phantoms and the voxel uniform grid
-(no collision with voxels or triggers), the character controller (its body stays
+casts and penetration queries (nothing is ever hit), phantoms (no triggers), the character controller (its body stays
 where the game puts it), wheels, malleable and other constraint types, break-off,
 deactivation, ragdolls, and every function in `generated.rs`. Convex transform shapes
 ignore their scale, which is 1 in every vanilla model.

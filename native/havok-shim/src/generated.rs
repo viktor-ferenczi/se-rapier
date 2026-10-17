@@ -1778,94 +1778,14 @@ pub extern "C" fn HkGeometry_SetGeometry(
     stub("HkGeometry_SetGeometry");
 }
 #[no_mangle]
-pub extern "C" fn HkGridShape_SetDebugRigidBody(_instance: *mut c_void, _rigidBody: *mut c_void) {
-    stub("HkGridShape_SetDebugRigidBody");
-}
-#[no_mangle]
 pub extern "C" fn HkGridShape_GetDebugRigidBody(_instance: *mut c_void) -> *mut c_void {
     stub("HkGridShape_GetDebugRigidBody");
     unsafe { std::mem::zeroed() }
 }
 #[no_mangle]
-pub extern "C" fn HkGridShape_SetDebugDraw(_instance: *mut c_void, _debugDraw: u8) {
-    stub("HkGridShape_SetDebugDraw");
-}
-#[no_mangle]
 pub extern "C" fn HkGridShape_GetDebugDraw(_instance: *mut c_void) -> i32 {
     stub("HkGridShape_GetDebugDraw");
     unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkGridShape_Contains(_instance: *mut c_void, _x: i16, _y: i16, _z: i16) -> i32 {
-    stub("HkGridShape_Contains");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkGridShape_GetShape(
-    _instance: *mut c_void,
-    _pos: Vector3I,
-    _shapeBuffer: *mut c_void,
-) {
-    stub("HkGridShape_GetShape");
-}
-#[no_mangle]
-pub extern "C" fn HkGridShape_GetShapeInfo(
-    _instance: *mut c_void,
-    _index: i32,
-    _min: *mut c_void,
-    _max: *mut c_void,
-    _shapeBuffer: *mut c_void,
-) {
-    stub("HkGridShape_GetShapeInfo");
-}
-#[no_mangle]
-pub extern "C" fn HkGridShape_GetShapeInfoCount(_instance: *mut c_void) -> i32 {
-    stub("HkGridShape_GetShapeInfoCount");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkGridShape_GetShapeMin(
-    _instance: *mut c_void,
-    _shapeKey: u32,
-    _min: *mut c_void,
-) {
-    stub("HkGridShape_GetShapeMin");
-}
-#[no_mangle]
-pub extern "C" fn HkGridShape_GetShapesInInterval(
-    _instance: *mut c_void,
-    _min: Vector3,
-    _max: Vector3,
-    _shapeBuffer: *mut c_void,
-) {
-    stub("HkGridShape_GetShapesInInterval");
-}
-#[no_mangle]
-pub extern "C" fn HkGridShape_GetChildBounds(
-    _instance: *mut c_void,
-    _shapeKey: u32,
-    _min: *mut c_void,
-    _max: *mut c_void,
-) {
-    stub("HkGridShape_GetChildBounds");
-}
-#[no_mangle]
-pub extern "C" fn HkGridShape_RemoveShapes(
-    _instance: *mut c_void,
-    _positions: *mut c_void,
-    _count: u32,
-    _results: *mut c_void,
-) {
-    stub("HkGridShape_RemoveShapes");
-}
-#[no_mangle]
-pub extern "C" fn HkGridShape_GetCellRanges(
-    _instance: *mut c_void,
-    _positions: *mut c_void,
-    _count: u32,
-    _results: *mut c_void,
-) {
-    stub("HkGridShape_GetCellRanges");
 }
 #[no_mangle]
 pub extern "C" fn HkGroupFilter_DisableCollisionsUsingBitfield(
@@ -2745,10 +2665,6 @@ pub extern "C" fn HkRigidBodyCinfo_GetQualityType(_instance: *mut c_void) -> i32
     unsafe { std::mem::zeroed() }
 }
 #[no_mangle]
-pub extern "C" fn HkRigidBodyCinfo_SetQualityType(_instance: *mut c_void, _value: i32) {
-    stub("HkRigidBodyCinfo_SetQualityType");
-}
-#[no_mangle]
 pub extern "C" fn HkRigidBodyCinfo_GetAutoRemoveLevel(_instance: *mut c_void) -> i8 {
     stub("HkRigidBodyCinfo_GetAutoRemoveLevel");
     unsafe { std::mem::zeroed() }
@@ -2838,15 +2754,6 @@ pub extern "C" fn HkShape_DisableRefCount(_instance: *mut c_void) {
     stub("HkShape_DisableRefCount");
 }
 #[no_mangle]
-pub extern "C" fn HkShape_GetLocalAABB(
-    _instance: *mut c_void,
-    _tolerance: f32,
-    _outMin: *mut c_void,
-    _outMax: *mut c_void,
-) {
-    stub("HkShape_GetLocalAABB");
-}
-#[no_mangle]
 pub extern "C" fn HkShape_CastRayCollectSingleHit(
     _instance: *mut c_void,
     _from: Vector3,
@@ -2859,19 +2766,6 @@ pub extern "C" fn HkShape_CastRayCollectSingleHit(
 pub extern "C" fn HkShape_LoadShapeFromFile(_filename: *const c_char) -> *mut c_void {
     stub("HkShape_LoadShapeFromFile");
     unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkShapeBatch_GetCount(_batchId: i32) -> i32 {
-    stub("HkShapeBatch_GetCount");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkShapeBatch_GetInfo(_batchId: i32, _shapeIndex: i32, _outPos: *mut c_void) {
-    stub("HkShapeBatch_GetInfo");
-}
-#[no_mangle]
-pub extern "C" fn HkShapeBatch_SetResult(_batchId: i32, _shapeIndex: i32, _shape: *mut c_void) {
-    stub("HkShapeBatch_SetResult");
 }
 #[no_mangle]
 pub extern "C" fn HkShapeBuffer_Create() -> *mut c_void {
@@ -3218,92 +3112,6 @@ pub extern "C" fn HkTriangleShape_GetPt1(_instance: *mut c_void) -> Vector3 {
 pub extern "C" fn HkTriangleShape_GetPt0(_instance: *mut c_void) -> Vector3 {
     stub("HkTriangleShape_GetPt0");
     unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkUniformGridShape_DiscardLargeData(_instance: *mut c_void) {
-    stub("HkUniformGridShape_DiscardLargeData");
-}
-#[no_mangle]
-pub extern "C" fn HkUniformGridShape_GetHitCellsInRange(
-    _instance: *mut c_void,
-    _min: Vector3,
-    _max: Vector3,
-    _bufferSize: i32,
-    _buffer: *mut c_void,
-) -> i32 {
-    stub("HkUniformGridShape_GetHitCellsInRange");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkUniformGridShape_InvalidateRange(
-    _instance: *mut c_void,
-    _min: Vector3,
-    _max: Vector3,
-    _bufferSize: i32,
-    _buffer: *mut c_void,
-) -> i32 {
-    stub("HkUniformGridShape_InvalidateRange");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkUniformGridShape_InvalidateRangeImmediate(
-    _instance: *mut c_void,
-    _minChanged: Vector3I,
-    _maxChanged: Vector3I,
-) {
-    stub("HkUniformGridShape_InvalidateRangeImmediate");
-}
-#[no_mangle]
-pub extern "C" fn HkUniformGridShape_RemoveChild(
-    _instance: *mut c_void,
-    _x: i32,
-    _y: i32,
-    _z: i32,
-) {
-    stub("HkUniformGridShape_RemoveChild");
-}
-#[no_mangle]
-pub extern "C" fn HkUniformGridShape_SetChild(
-    _instance: *mut c_void,
-    _x: i32,
-    _y: i32,
-    _z: i32,
-    _shape: *mut c_void,
-    _refPolicy: i32,
-) {
-    stub("HkUniformGridShape_SetChild");
-}
-#[no_mangle]
-pub extern "C" fn HkUniformGridShape_GetChild(
-    _instance: *mut c_void,
-    _x: i32,
-    _y: i32,
-    _z: i32,
-) -> *mut c_void {
-    stub("HkUniformGridShape_GetChild");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkUniformGridShape_SetDeleteHandler(
-    _instance: *mut c_void,
-    _handler: *mut c_void,
-) {
-    stub("HkUniformGridShape_SetDeleteHandler");
-}
-#[no_mangle]
-pub extern "C" fn HkUniformGridShape_RemoveShapeRequestHandler(_instance: *mut c_void) {
-    stub("HkUniformGridShape_RemoveShapeRequestHandler");
-}
-#[no_mangle]
-pub extern "C" fn HkUniformGridShape_SetShapeRequestHandler(
-    _instance: *mut c_void,
-    _blockingCallback: *mut c_void,
-) {
-    stub("HkUniformGridShape_SetShapeRequestHandler");
-}
-#[no_mangle]
-pub extern "C" fn HkUniformGridShape_EnableExtendedCache(_instance: *mut c_void) {
-    stub("HkUniformGridShape_EnableExtendedCache");
 }
 #[no_mangle]
 pub extern "C" fn HkUtils_CalculateSeparatingVelocity(

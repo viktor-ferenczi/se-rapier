@@ -9,8 +9,10 @@ mod abi;
 mod backend;
 mod constraints;
 mod generated;
+mod grid;
 mod shapes;
 mod tagfile;
+mod voxels;
 mod world;
 
 /// Shim version, a NUL-terminated ASCII string. CI sets HAVOK_SHIM_VERSION to the

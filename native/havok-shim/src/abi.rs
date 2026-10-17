@@ -134,3 +134,27 @@ pub fn debug() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("HAVOK_SHIM_DEBUG").is_some())
 }
+
+/// HAVOK_SHIM_TRACE=<n> logs the first n calls of every traced export with its arguments.
+pub fn trace(name: &'static str, args: std::fmt::Arguments) {
+    static LIMIT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let limit = *LIMIT.get_or_init(|| {
+        std::env::var("HAVOK_SHIM_TRACE")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
+    });
+    if limit == 0 {
+        return;
+    }
+    static COUNTS: Mutex<Option<std::collections::HashMap<&'static str, usize>>> = Mutex::new(None);
+    let mut c = COUNTS.lock().unwrap();
+    let n = c
+        .get_or_insert_with(Default::default)
+        .entry(name)
+        .or_insert(0);
+    *n += 1;
+    if *n <= limit {
+        eprintln!("[havok-shim] {name} {args}");
+    }
+}
