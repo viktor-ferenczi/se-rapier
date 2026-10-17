@@ -482,20 +482,6 @@ pub extern "C" fn HkCharacterRigidBody_SetLadderState(
     stub("HkCharacterRigidBody_SetLadderState");
 }
 #[no_mangle]
-pub extern "C" fn HkCharacterRigidBody_SetDefaultShape(
-    _instance: *mut c_void,
-    _shape: *mut c_void,
-) {
-    stub("HkCharacterRigidBody_SetDefaultShape");
-}
-#[no_mangle]
-pub extern "C" fn HkCharacterRigidBody_SetShapeForCrouch(
-    _instance: *mut c_void,
-    _shape: *mut c_void,
-) {
-    stub("HkCharacterRigidBody_SetShapeForCrouch");
-}
-#[no_mangle]
 pub extern "C" fn HkCharacterRigidBody_ApplyAngularImpulse(
     _instance: *mut c_void,
     _impulse: Vector3,

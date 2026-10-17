@@ -1035,6 +1035,11 @@ fn impulse(e: *mut c_void, imp: V3, point: Option<V3>, angular: bool) {
         } else {
             w.backend.apply_impulse(id, imp, point);
         }
+        // The game reads the velocities back (and the jetpack adds gravity to them) before
+        // the step, so they must show the impulse right away, as in Havok
+        let s = w.backend.state(id);
+        (b.lin_vel, b.ang_vel) = (s.lin_vel, s.ang_vel);
+        b.sync_mem();
     }
 }
 

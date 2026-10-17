@@ -293,6 +293,17 @@ pub extern "C" fn HkCharacterRigidBody_SetFlyingState(
     unsafe { ch(c).state = FLYING }
 }
 
+/// Crouching swaps the body's shape
+#[no_mangle]
+pub extern "C" fn HkCharacterRigidBody_SetShapeForCrouch(c: *mut c_void, shape: *mut c_void) {
+    crate::world::HkRigidBody_SetShape(unsafe { ch(c).body }, shape);
+}
+
+#[no_mangle]
+pub extern "C" fn HkCharacterRigidBody_SetDefaultShape(c: *mut c_void, shape: *mut c_void) {
+    crate::world::HkRigidBody_SetShape(unsafe { ch(c).body }, shape);
+}
+
 #[no_mangle]
 pub extern "C" fn HkCharacterRigidBody_SetSupportDistance(c: *mut c_void, d: f32) {
     unsafe { ch(c).support_distance = d as f64 }
