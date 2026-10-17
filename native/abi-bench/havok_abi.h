@@ -159,6 +159,7 @@ void HkCharacterRigidBody_SetLinearVelocity(void *, Vector3);
 Matrix HkCharacterRigidBody_GetRigidBodyTransform(void *);
 void HkCharacterRigidBody_SetRigidBodyTransform(void *, Matrix);
 void HkCharacterRigidBody_SetSupportDistance(void *, float);
+void HkCharacterRigidBody_ApplyLinearImpulse(void *, Vector3);
 Matrix HkRigidBody_GetInertiaTensor(void *);
 void HkRigidBody_SetInertiaTensor(void *, Matrix);
 }

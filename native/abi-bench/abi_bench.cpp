@@ -537,6 +537,9 @@ static void character(void *queue, void *pool)
             HkCharacterRigidBody_SetSupportDistance(ch, 0);
         else if (t >= 3.55 && t < 3.55 + dt)
             HkCharacterRigidBody_SetSupportDistance(ch, 0.1f);
+        // CHAR_IMPULSE=<n>: an upward ApplyLinearImpulse of n at step 3 (the jetpack's way)
+        if (i == 3 && std::getenv("CHAR_IMPULSE"))
+            HkCharacterRigidBody_ApplyLinearImpulse(ch, v(0, std::atof(std::getenv("CHAR_IMPULSE")), 0));
         Vector3 ang{};
         HkCharacterRigidBody_StepSimulation(ch, float(dt), in.jump, in.jump, false, in.pos_x, in.pos_y, in.speed, 0, up, fwd, zero, zero, gravity,
                                             jump_height, &ang);
