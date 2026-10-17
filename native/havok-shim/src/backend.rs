@@ -3,6 +3,8 @@
 //! shapes already flattened into primitives. Rapier implements it here; another engine
 //! (Jolt, Bullet) would be a second implementation of the same trait.
 
+use rapier3d_f64::parry::query::ShapeCastOptions;
+use rapier3d_f64::parry::utils::PoseOpt;
 use rapier3d_f64::prelude::*;
 use std::collections::HashMap;
 
@@ -52,6 +54,8 @@ pub struct Prim {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Motion {
     Dynamic,
+    /// Havok's character motion: dynamic, but never rotated by the solver
+    Character,
     Keyframed,
     Fixed,
 }
@@ -75,12 +79,66 @@ pub struct BodyDesc {
     pub layer_mask: u32,
     /// Continuous collision detection (Havok's Moving, Critical and Bullet qualities)
     pub ccd: bool,
+    /// Opaque value contacts report for this body (the ABI layer's body address)
+    pub user: u64,
     pub prims: Vec<Prim>,
+}
+
+/// A contact point while the engine builds the solver's contacts
+#[derive(Clone, Copy, Debug)]
+pub struct HookPoint {
+    /// World position, on body B's surface
+    pub pos: V3,
+    pub dist: f64,
+    /// Relative velocity of A against B along the normal; negative when approaching
+    pub sep_vel: f64,
+    /// Identifies the point across steps (the touching features)
+    pub id: u64,
+}
+
+/// A contact manifold between bodies A and B (their `BodyDesc::user` values) before the
+/// solver sees it. The normal points from B towards A, as in Havok.
+pub struct ManifoldView<'a> {
+    pub a: u64,
+    pub b: u64,
+    pub key_a: u32,
+    pub key_b: u32,
+    pub normal: V3,
+    pub points: &'a [HookPoint],
+}
+
+/// What the solver uses for a manifold; the hook starts from the bodies' materials
+/// combined as Havok does (geometric mean) and may change them.
+pub struct Material {
+    pub friction: f64,
+    pub restitution: f64,
+    pub enabled: bool,
+}
+
+/// Called during the step for every contact manifold, before the solver.
+pub trait ContactHook {
+    fn manifold(&self, m: &ManifoldView, mat: &mut Material);
+}
+
+/// A touching pair after the step, as the solver saw it
+pub struct PairContacts {
+    pub a: u64,
+    pub b: u64,
+    pub key_a: u32,
+    pub key_b: u32,
+    /// From B towards A
+    pub normal: V3,
+    /// World position (on B), distance and id of each point
+    pub points: Vec<(V3, f64, u64)>,
+    /// The solver's normal impulse per touching point (see `contacts`)
+    pub impulse: f64,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub enum JointKind {
     Fixed,
+    /// Ball socket: the frames' origins meet, rotation is free
+    Ball,
     /// Rotor: free about the frames' X axis; velocity motor (rad/s, max torque)
     Hinge {
         motor: Option<(f64, f64)>,
@@ -115,8 +173,13 @@ pub trait Backend: Send {
     fn add_joint(&mut self, a: u64, b: u64, joint: &JointDesc) -> Option<u64>;
     fn update_joint(&mut self, id: u64, joint: &JointDesc);
     fn remove_joint(&mut self, id: u64);
-    fn step(&mut self, dt: f64);
+    fn step(&mut self, dt: f64, hook: &dyn ContactHook);
+    /// The touching pairs whose bodies `want` accepts, after the step
+    fn contacts(&self, want: &dyn Fn(u64, u64) -> bool, out: &mut Vec<PairContacts>);
     fn state(&self, id: u64) -> BodyState;
+    /// Sweeps a body's shape by `dir * dist` against the rest of the world: the body it
+    /// hits first (its `user` value), the hit point and the normal there, and how far
+    fn sweep(&self, id: u64, dir: V3, dist: f64) -> Option<(u64, V3, V3, f64)>;
     /// World AABB of a body's colliders
     fn aabb(&self, id: u64) -> Option<(V3, V3)>;
     /// A collider added to a body after creation, with the body's material and layers
@@ -130,6 +193,99 @@ struct BodyEntry {
     groups: InteractionGroups,
     friction: f64,
     restitution: f64,
+    user: u64,
+}
+
+/// What a collider stands for: its body's `user` value and the shape key of each of its
+/// subshapes (one entry for a simple collider)
+struct ColliderInfo {
+    user: u64,
+    keys: Vec<u32>,
+}
+
+impl ColliderInfo {
+    fn key(&self, sub: u32) -> u32 {
+        let i = if self.keys.len() > 1 { sub as usize } else { 0 };
+        self.keys.get(i).copied().unwrap_or(crate::shapes::NO_KEY)
+    }
+}
+
+/// Identifies a contact point by the subshapes and features in contact
+fn point_id(c1: ColliderHandle, c2: ColliderHandle, m: &ContactManifold, i: usize) -> u64 {
+    let (f1, f2) = m.points.get(i).map_or((0, 0), |p| (p.fid1.0, p.fid2.0));
+    let (c1, c2) = (c1.into_raw_parts().0 as u64, c2.into_raw_parts().0 as u64);
+    (c1 << 32 ^ c2).wrapping_mul(0xD6E8_FEB8_6659_FD93)
+        ^ (m.subshape1 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ (m.subshape2 as u64).rotate_left(21)
+        ^ (f1 as u64).rotate_left(42)
+        ^ f2 as u64
+}
+
+/// Contact points closer than this count as touching in the contact events
+const TOUCHING: f64 = 0.01;
+
+/// Runs the ABI layer's contact hook from Rapier's narrow phase.
+struct Hooks<'a> {
+    hook: &'a dyn ContactHook,
+    info: &'a HashMap<ColliderHandle, ColliderInfo>,
+}
+
+// Rapier wants hooks to be Sync; the step runs on one thread.
+unsafe impl Sync for Hooks<'_> {}
+
+impl PhysicsHooks for Hooks<'_> {
+    fn modify_solver_contacts(&self, ctx: &mut ContactModificationContext) {
+        let (Some(i1), Some(i2)) = (self.info.get(&ctx.collider1), self.info.get(&ctx.collider2))
+        else {
+            return;
+        };
+        let (c1, c2) = (&ctx.colliders[ctx.collider1], &ctx.colliders[ctx.collider2]);
+        let mut mat = Material {
+            friction: (c1.friction() * c2.friction()).max(0.0).sqrt(),
+            restitution: (c1.restitution() * c2.restitution()).max(0.0).sqrt(),
+            enabled: true,
+        };
+        let v = |rb: Option<RigidBodyHandle>, p: V3| {
+            rb.and_then(|h| ctx.bodies.get(h))
+                .map_or(V3::ZERO, |b| b.velocity_at_point(p))
+        };
+        let (rb1, rb2) = (ctx.rigid_body1, ctx.rigid_body2);
+        let (collider1, collider2) = (ctx.collider1, ctx.collider2);
+        let Some(m) = ctx.rigid_mut() else {
+            return;
+        };
+        let normal = -*m.normal;
+        let manifold = m.manifold;
+        let points: Vec<HookPoint> = m
+            .solver_contacts
+            .iter()
+            .map(|c| HookPoint {
+                pos: c.anchor2,
+                dist: c.dist,
+                sep_vel: (v(rb1, c.anchor1) - v(rb2, c.anchor2)).dot(normal),
+                id: point_id(
+                    collider1,
+                    collider2,
+                    manifold,
+                    (c.contact_id[0] & !NEW_CONTACT_BIT) as usize,
+                ),
+            })
+            .collect();
+        let view = ManifoldView {
+            a: i1.user,
+            b: i2.user,
+            key_a: i1.key(m.manifold.subshape1),
+            key_b: i2.key(m.manifold.subshape2),
+            normal,
+            points: &points,
+        };
+        self.hook.manifold(&view, &mut mat);
+        *m.friction = mat.friction;
+        *m.restitution = mat.restitution;
+        if !mat.enabled {
+            m.solver_contacts.clear();
+        }
+    }
 }
 
 /// A trimesh has no convex radius, so its vertices move out by the radius along their
@@ -167,6 +323,7 @@ pub struct RapierBackend {
     bodies: HashMap<u64, BodyEntry>,
     joints: HashMap<u64, ImpulseJointHandle>,
     parts: HashMap<u64, ColliderHandle>,
+    colliders: HashMap<ColliderHandle, ColliderInfo>,
     next: u64,
 }
 
@@ -182,6 +339,7 @@ impl RapierBackend {
             bodies: HashMap::new(),
             joints: HashMap::new(),
             parts: HashMap::new(),
+            colliders: HashMap::new(),
             next: 1,
         }
     }
@@ -189,6 +347,7 @@ impl RapierBackend {
     fn joint(j: &JointDesc) -> GenericJoint {
         let (axes, motor) = match j.kind {
             JointKind::Fixed => (JointAxesMask::LOCKED_FIXED_AXES, None),
+            JointKind::Ball => (JointAxesMask::LOCKED_SPHERICAL_AXES, None),
             JointKind::Hinge { motor } => (JointAxesMask::LOCKED_REVOLUTE_AXES, motor),
         };
         let mut b = GenericJointBuilder::new(axes)
@@ -244,6 +403,9 @@ impl Backend for RapierBackend {
     fn add_body(&mut self, d: &BodyDesc) -> u64 {
         let builder = match d.motion {
             Motion::Dynamic => RigidBodyBuilder::dynamic(),
+            Motion::Character => RigidBodyBuilder::dynamic()
+                .lock_rotations()
+                .can_sleep(false),
             Motion::Keyframed => RigidBodyBuilder::kinematic_position_based(),
             Motion::Fixed => RigidBodyBuilder::fixed(),
         };
@@ -254,7 +416,7 @@ impl Backend for RapierBackend {
             .linear_damping(d.linear_damping)
             .angular_damping(d.angular_damping)
             .ccd_enabled(d.ccd && d.motion == Motion::Dynamic);
-        if d.motion == Motion::Dynamic && d.mass > 0.0 {
+        if matches!(d.motion, Motion::Dynamic | Motion::Character) && d.mass > 0.0 {
             let inertia = d.inertia.max(V3::splat(1e-6));
             builder =
                 builder.additional_mass_properties(MassProperties::new(d.com, d.mass, inertia));
@@ -268,30 +430,38 @@ impl Backend for RapierBackend {
         // Convex pieces go into one compound collider (its own BVH, like Havok's grid
         // shape): a collider per block piece costs 3 to 30 times the step time.
         let mut parts = vec![];
+        let mut part_keys = vec![];
         let mut singles = vec![];
         for p in &d.prims {
             if let Some(c) = Self::collider(p) {
                 match p.geom {
-                    Geom::Mesh { .. } => singles.push(c),
-                    _ => parts.push((c.position, c.shape)),
+                    Geom::Mesh { .. } => singles.push((c, vec![p.key])),
+                    _ => {
+                        parts.push((c.position, c.shape));
+                        part_keys.push(p.key);
+                    }
                 }
             }
         }
         if parts.len() == 1 {
             let (pos, shape) = parts.pop().unwrap();
-            singles.push(ColliderBuilder::new(shape).position(pos));
+            singles.push((ColliderBuilder::new(shape).position(pos), part_keys));
         } else if !parts.is_empty() {
-            singles.push(ColliderBuilder::compound(parts));
+            singles.push((ColliderBuilder::compound(parts), part_keys));
         }
-        for c in singles {
+        for (c, keys) in singles {
             let c = c
                 .density(0.0)
                 .friction(d.friction)
                 .restitution(d.restitution)
-                .collision_groups(groups);
-            self.w
+                .collision_groups(groups)
+                .active_hooks(ActiveHooks::MODIFY_SOLVER_CONTACTS);
+            let h = self
+                .w
                 .colliders
                 .insert_with_parent(c, handle, &mut self.w.bodies);
+            self.colliders
+                .insert(h, ColliderInfo { user: d.user, keys });
         }
         let id = self.next;
         self.next += 1;
@@ -302,6 +472,7 @@ impl Backend for RapierBackend {
                 groups,
                 friction: d.friction,
                 restitution: d.restitution,
+                user: d.user,
             },
         );
         id
@@ -310,6 +481,11 @@ impl Backend for RapierBackend {
     fn remove_body(&mut self, id: u64) {
         if let Some(e) = self.bodies.remove(&id) {
             let w = &mut self.w;
+            if let Some(b) = w.bodies.get(e.handle) {
+                for c in b.colliders() {
+                    self.colliders.remove(c);
+                }
+            }
             w.bodies.remove(
                 e.handle,
                 &mut w.islands,
@@ -404,11 +580,84 @@ impl Backend for RapierBackend {
         }
     }
 
-    fn step(&mut self, dt: f64) {
+    fn step(&mut self, dt: f64, hook: &dyn ContactHook) {
         self.w.integration_parameters.dt = dt;
-        self.w.step();
+        let hooks = Hooks {
+            hook,
+            info: &self.colliders,
+        };
+        self.w.step_with_events(&hooks, &());
         for (_, b) in self.w.bodies.iter_mut() {
             b.reset_forces(false);
+        }
+    }
+
+    fn contacts(&self, want: &dyn Fn(u64, u64) -> bool, out: &mut Vec<PairContacts>) {
+        // A body pair can touch through several collider pairs (voxel cells), so the pairs
+        // are merged per body pair, keeping the first collider pair's order.
+        struct Merged {
+            pc: PairContacts,
+            total: f64,
+        }
+        let mut merged: HashMap<(u64, u64), Merged> = HashMap::new();
+        for pair in self.w.narrow_phase.contact_pairs() {
+            let (Some(i1), Some(i2)) = (
+                self.colliders.get(&pair.collider1),
+                self.colliders.get(&pair.collider2),
+            ) else {
+                continue;
+            };
+            if !pair.has_any_active_contact() || !want(i1.user, i2.user) {
+                continue;
+            }
+            let k = (i1.user.min(i2.user), i1.user.max(i2.user));
+            let e = merged.entry(k).or_insert_with(|| Merged {
+                pc: PairContacts {
+                    a: i1.user,
+                    b: i2.user,
+                    key_a: crate::shapes::NO_KEY,
+                    key_b: crate::shapes::NO_KEY,
+                    normal: V3::ZERO,
+                    points: vec![],
+                    impulse: 0.0,
+                },
+                total: 0.0,
+            });
+            let flip = e.pc.a != i1.user;
+            let co2 = &self.w.colliders[pair.collider2];
+            for m in pair.manifolds() {
+                let pos2 = m.subshape_pos2().prepend_to(co2.position());
+                for (i, p) in m.points.iter().enumerate() {
+                    if p.dist > TOUCHING {
+                        continue;
+                    }
+                    if e.pc.points.is_empty() {
+                        let (ka, kb) = (i1.key(m.subshape1), i2.key(m.subshape2));
+                        (e.pc.key_a, e.pc.key_b) = if flip { (kb, ka) } else { (ka, kb) };
+                        e.pc.normal = if flip { m.data.normal } else { -m.data.normal };
+                    }
+                    let id = point_id(pair.collider1, pair.collider2, m, i);
+                    e.pc.points.push((pos2 * p.local_p2, p.dist, id));
+                }
+            }
+            e.total += pair
+                .solver_manifolds()
+                .iter()
+                .flat_map(|m| &m.points)
+                .map(|p| p.data.impulse)
+                .sum::<f64>();
+        }
+        for (_, mut e) in merged {
+            // Rapier's solver works on a few merged points where Havok has a manifold for
+            // every pair of child shapes, so per-point impulses don't compare. Spread the
+            // solver's impulse over the touching points, but over 8 at most: with that,
+            // Havok's break-off limit (2 m/s times the grid's mass per point) triggers in
+            // the in-game drops where the real Havok's does (tests/probe crash_large, and
+            // not drop_large, slide_large, crash_small, throw_small).
+            e.pc.impulse = e.total / e.pc.points.len().clamp(1, 8) as f64;
+            // A pair whose contacts the game disabled has no solver contacts but stays
+            // touching
+            out.push(e.pc);
         }
     }
 
@@ -426,6 +675,27 @@ impl Backend for RapierBackend {
             },
             None => BodyState::default(),
         }
+    }
+
+    fn sweep(&self, id: u64, dir: V3, dist: f64) -> Option<(u64, V3, V3, f64)> {
+        let e = self.bodies.get(&id)?;
+        let b = self.w.bodies.get(e.handle)?;
+        let c = self.w.colliders.get(*b.colliders().first()?)?;
+        let filter = QueryFilter::default()
+            .exclude_rigid_body(e.handle)
+            .exclude_sensors()
+            .groups(e.groups);
+        let options = ShapeCastOptions {
+            max_time_of_impact: dist,
+            stop_at_penetration: true,
+            compute_impact_geometry_on_penetration: true,
+            ..Default::default()
+        };
+        let (h, hit) = self
+            .w
+            .cast_shape(c.position(), dir, c.shape(), options, filter)?;
+        let user = self.colliders.get(&h)?.user;
+        Some((user, hit.witness1, hit.normal1, hit.time_of_impact))
     }
 
     fn aabb(&self, id: u64) -> Option<(V3, V3)> {
@@ -448,11 +718,20 @@ impl Backend for RapierBackend {
             .density(0.0)
             .friction(e.friction)
             .restitution(e.restitution)
-            .collision_groups(e.groups);
+            .collision_groups(e.groups)
+            .active_hooks(ActiveHooks::MODIFY_SOLVER_CONTACTS);
+        let user = e.user;
         let h = self
             .w
             .colliders
             .insert_with_parent(c, e.handle, &mut self.w.bodies);
+        self.colliders.insert(
+            h,
+            ColliderInfo {
+                user,
+                keys: vec![prim.key],
+            },
+        );
         let part = self.next;
         self.next += 1;
         self.parts.insert(part, h);
@@ -461,6 +740,7 @@ impl Backend for RapierBackend {
 
     fn remove_part(&mut self, part: u64) {
         if let Some(h) = self.parts.remove(&part) {
+            self.colliders.remove(&h);
             let w = &mut self.w;
             w.colliders
                 .remove(h, &mut w.islands, &mut w.bodies, &mut w.soft_bodies, true);

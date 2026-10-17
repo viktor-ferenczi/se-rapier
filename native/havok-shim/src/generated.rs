@@ -86,18 +86,6 @@ pub extern "C" fn HkBoxShape_GetShapeFromCompoundShape(
     unsafe { std::mem::zeroed() }
 }
 #[no_mangle]
-pub extern "C" fn HkBreakOffPartsUtil_Create(
-    _breakLogicHandler: *mut c_void,
-    _breakPartsHandler: *mut c_void,
-) -> *mut c_void {
-    stub("HkBreakOffPartsUtil_Create");
-    placeholder("HkBreakOffPartsUtil_Create")
-}
-#[no_mangle]
-pub extern "C" fn HkBreakOffPartsUtil_Release(_instance: *mut c_void) {
-    stub("HkBreakOffPartsUtil_Release");
-}
-#[no_mangle]
 pub extern "C" fn HkBreakOffPartsUtil_RemoveKeysFromListShape(
     _entity: *mut c_void,
     _shapeKeys: *mut c_void,
@@ -106,57 +94,12 @@ pub extern "C" fn HkBreakOffPartsUtil_RemoveKeysFromListShape(
     stub("HkBreakOffPartsUtil_RemoveKeysFromListShape");
 }
 #[no_mangle]
-pub extern "C" fn HkBreakOffPartsUtil_MarkEntityBreakable(
-    _instance: *mut c_void,
-    _entity: *mut c_void,
-    _maxImpulse: f32,
-) {
-    stub("HkBreakOffPartsUtil_MarkEntityBreakable");
-}
-#[no_mangle]
-pub extern "C" fn HkBreakOffPartsUtil_MarkPieceBreakable(
-    _instance: *mut c_void,
-    _entity: *mut c_void,
-    _shapeKey: u32,
-    _maxImpulse: f32,
-) {
-    stub("HkBreakOffPartsUtil_MarkPieceBreakable");
-}
-#[no_mangle]
 pub extern "C" fn HkBreakOffPartsUtil_SetMaxConstraintImpulse(
     _instance: *mut c_void,
     _entity: *mut c_void,
     _maxConstraintImpulse: f32,
 ) {
     stub("HkBreakOffPartsUtil_SetMaxConstraintImpulse");
-}
-#[no_mangle]
-pub extern "C" fn HkBreakOffPartsUtil_UnmarkEntityBreakable(
-    _instance: *mut c_void,
-    _entity: *mut c_void,
-) {
-    stub("HkBreakOffPartsUtil_UnmarkEntityBreakable");
-}
-#[no_mangle]
-pub extern "C" fn HkBreakOffPartsUtil_UnmarkPieceBreakable(
-    _instance: *mut c_void,
-    _entity: *mut c_void,
-    _shapeKey: u32,
-) {
-    stub("HkBreakOffPartsUtil_UnmarkPieceBreakable");
-}
-#[no_mangle]
-pub extern "C" fn HkBreakOffPoints_Count(_instance: *mut c_void) -> i32 {
-    stub("HkBreakOffPoints_Count");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkBreakOffPoints_Get(
-    _instance: *mut c_void,
-    _index: i32,
-    _outPointInfo: *mut c_void,
-) {
-    stub("HkBreakOffPoints_Get");
 }
 #[no_mangle]
 pub extern "C" fn HkBreakableConstraintData_Create(_data: *mut c_void) -> *mut c_void {
@@ -531,25 +474,6 @@ pub extern "C" fn HkCharacterProxyCinfo_SetRefreshManifoldInCheckSupport(
     stub("HkCharacterProxyCinfo_SetRefreshManifoldInCheckSupport");
 }
 #[no_mangle]
-pub extern "C" fn HkCharacterRigidBody_SetWalkingState(
-    _instance: *mut c_void,
-    _shape: *mut c_void,
-    _jumpHeight: f32,
-    _gainSpeed: f32,
-    _maxCharacterSpeed: f32,
-) {
-    stub("HkCharacterRigidBody_SetWalkingState");
-}
-#[no_mangle]
-pub extern "C" fn HkCharacterRigidBody_SetFlyingState(
-    _instance: *mut c_void,
-    _shape: *mut c_void,
-    _maxCharacterSpeed: f32,
-    _maxAcceleration: f32,
-) {
-    stub("HkCharacterRigidBody_SetFlyingState");
-}
-#[no_mangle]
 pub extern "C" fn HkCharacterRigidBody_SetLadderState(
     _instance: *mut c_void,
     _maxCharacterSpeed: f32,
@@ -572,70 +496,11 @@ pub extern "C" fn HkCharacterRigidBody_SetShapeForCrouch(
     stub("HkCharacterRigidBody_SetShapeForCrouch");
 }
 #[no_mangle]
-pub extern "C" fn HkCharacterRigidBody_SetPosition(_instance: *mut c_void, _value: Vector3) {
-    stub("HkCharacterRigidBody_SetPosition");
-}
-#[no_mangle]
-pub extern "C" fn HkCharacterRigidBody_GetState(_instance: *mut c_void) -> i32 {
-    stub("HkCharacterRigidBody_GetState");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkCharacterRigidBody_SetState(_instance: *mut c_void, _value: i32) {
-    stub("HkCharacterRigidBody_SetState");
-}
-#[no_mangle]
-pub extern "C" fn HkCharacterRigidBody_StepSimulation(
-    _instance: *mut c_void,
-    _timeInSec: f32,
-    _Jump: u8,
-    _WantJump: u8,
-    _AtLadder: u8,
-    _PosX: f32,
-    _PosY: f32,
-    _Speed: f32,
-    _Elevate: f32,
-    _Up: Vector3,
-    _Forward: Vector3,
-    _ElevateVector: Vector3,
-    _ElevateUpVector: Vector3,
-    _Gravity: Vector3,
-    _myJumpHeight: f32,
-    _AngularVelocity: *mut c_void,
-) {
-    stub("HkCharacterRigidBody_StepSimulation");
-}
-#[no_mangle]
-pub extern "C" fn HkCharacterRigidBody_UpdateVelocity(
-    _instance: *mut c_void,
-    _timeInSec: f32,
-    _Supported: u8,
-    _AngularVelocity: Vector3,
-    _DesiredOrientation: Quaternion,
-) {
-    stub("HkCharacterRigidBody_UpdateVelocity");
-}
-#[no_mangle]
-pub extern "C" fn HkCharacterRigidBody_UpdateSupport(_instance: *mut c_void, _timeInSec: f32) {
-    stub("HkCharacterRigidBody_UpdateSupport");
-}
-#[no_mangle]
-pub extern "C" fn HkCharacterRigidBody_ApplyLinearImpulse(
-    _instance: *mut c_void,
-    _impulse: Vector3,
-) {
-    stub("HkCharacterRigidBody_ApplyLinearImpulse");
-}
-#[no_mangle]
 pub extern "C" fn HkCharacterRigidBody_ApplyAngularImpulse(
     _instance: *mut c_void,
     _impulse: Vector3,
 ) {
     stub("HkCharacterRigidBody_ApplyAngularImpulse");
-}
-#[no_mangle]
-pub extern "C" fn HkCharacterRigidBody_SetSupportDistance(_instance: *mut c_void, _distance: f32) {
-    stub("HkCharacterRigidBody_SetSupportDistance");
 }
 #[no_mangle]
 pub extern "C" fn HkCharacterRigidBody_SetHardSupportDistance(
@@ -645,32 +510,12 @@ pub extern "C" fn HkCharacterRigidBody_SetHardSupportDistance(
     stub("HkCharacterRigidBody_SetHardSupportDistance");
 }
 #[no_mangle]
-pub extern "C" fn HkCharacterRigidBody_GetAngularVelocity(_instance: *mut c_void) -> Vector3 {
-    stub("HkCharacterRigidBody_GetAngularVelocity");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
 pub extern "C" fn HkCharacterRigidBody_SetAngularVelocity(_instance: *mut c_void, _value: Vector3) {
     stub("HkCharacterRigidBody_SetAngularVelocity");
 }
 #[no_mangle]
 pub extern "C" fn HkCharacterRigidBody_IsSupportedByFloatingObject(_instance: *mut c_void) -> i32 {
     stub("HkCharacterRigidBody_IsSupportedByFloatingObject");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkCharacterRigidBody_IsSupported(_instance: *mut c_void) -> i32 {
-    stub("HkCharacterRigidBody_IsSupported");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkCharacterRigidBody_GetSupportNormal(_instance: *mut c_void) -> Vector3 {
-    stub("HkCharacterRigidBody_GetSupportNormal");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkCharacterRigidBody_GetGroundVelocity(_instance: *mut c_void) -> Vector3 {
-    stub("HkCharacterRigidBody_GetGroundVelocity");
     unsafe { std::mem::zeroed() }
 }
 #[no_mangle]
@@ -683,35 +528,6 @@ pub extern "C" fn HkCharacterRigidBody_SetUseSupportInfoQuery(_instance: *mut c_
     stub("HkCharacterRigidBody_SetUseSupportInfoQuery");
 }
 #[no_mangle]
-pub extern "C" fn HkCharacterRigidBody_SetPreviousSupportedState(
-    _instance: *mut c_void,
-    _supported: u8,
-) {
-    stub("HkCharacterRigidBody_SetPreviousSupportedState");
-}
-#[no_mangle]
-pub extern "C" fn HkCharacterRigidBody_ResetSurfaceVelocity(_instance: *mut c_void) {
-    stub("HkCharacterRigidBody_ResetSurfaceVelocity");
-}
-#[no_mangle]
-pub extern "C" fn HkCharacterRigidBody_SetMaxSlope(_instance: *mut c_void, _value: f32) {
-    stub("HkCharacterRigidBody_SetMaxSlope");
-}
-#[no_mangle]
-pub extern "C" fn HkCharacterRigidBody_GetMaxSlope(_instance: *mut c_void) -> f32 {
-    stub("HkCharacterRigidBody_GetMaxSlope");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkCharacterRigidBody_GetSupportBodies(
-    _instance: *mut c_void,
-    _size: *mut c_void,
-    _version: *mut c_void,
-    _list: *mut c_void,
-) {
-    stub("HkCharacterRigidBody_GetSupportBodies");
-}
-#[no_mangle]
 pub extern "C" fn HkCharacterRigidBodyCinfo_GetCollisionFilterInfo(_instance: *mut c_void) -> i32 {
     stub("HkCharacterRigidBodyCinfo_GetCollisionFilterInfo");
     unsafe { std::mem::zeroed() }
@@ -722,20 +538,9 @@ pub extern "C" fn HkCharacterRigidBodyCinfo_GetPosition(_instance: *mut c_void) 
     unsafe { std::mem::zeroed() }
 }
 #[no_mangle]
-pub extern "C" fn HkCharacterRigidBodyCinfo_SetPosition(_instance: *mut c_void, _value: Vector3) {
-    stub("HkCharacterRigidBodyCinfo_SetPosition");
-}
-#[no_mangle]
 pub extern "C" fn HkCharacterRigidBodyCinfo_GetRotation(_instance: *mut c_void) -> Quaternion {
     stub("HkCharacterRigidBodyCinfo_GetRotation");
     unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkCharacterRigidBodyCinfo_SetRotation(
-    _instance: *mut c_void,
-    _value: Quaternion,
-) {
-    stub("HkCharacterRigidBodyCinfo_SetRotation");
 }
 #[no_mangle]
 pub extern "C" fn HkCharacterRigidBodyCinfo_GetMass(_instance: *mut c_void) -> f32 {
@@ -779,17 +584,9 @@ pub extern "C" fn HkCharacterRigidBodyCinfo_GetUp(_instance: *mut c_void) -> Vec
     unsafe { std::mem::zeroed() }
 }
 #[no_mangle]
-pub extern "C" fn HkCharacterRigidBodyCinfo_SetUp(_instance: *mut c_void, _value: Vector3) {
-    stub("HkCharacterRigidBodyCinfo_SetUp");
-}
-#[no_mangle]
 pub extern "C" fn HkCharacterRigidBodyCinfo_GetMaxSlope(_instance: *mut c_void) -> f32 {
     stub("HkCharacterRigidBodyCinfo_GetMaxSlope");
     unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkCharacterRigidBodyCinfo_SetMaxSlope(_instance: *mut c_void, _value: f32) {
-    stub("HkCharacterRigidBodyCinfo_SetMaxSlope");
 }
 #[no_mangle]
 pub extern "C" fn HkCharacterRigidBodyCinfo_GetMaxForce(_instance: *mut c_void) -> f32 {
@@ -884,29 +681,6 @@ pub extern "C" fn HkCogWheelConstraintData_SetInBodySpaceInternal(
     stub("HkCogWheelConstraintData_SetInBodySpaceInternal");
 }
 #[no_mangle]
-pub extern "C" fn HkCollisionEvent_GetSource(_instance: *mut c_void) -> i32 {
-    stub("HkCollisionEvent_GetSource");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkCollisionEvent_GetRigidBody(
-    _instance: *mut c_void,
-    _bodyIndex: i32,
-) -> *mut c_void {
-    stub("HkCollisionEvent_GetRigidBody");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkCollisionEvent_GetBodyA(_instance: *mut c_void) -> *mut c_void {
-    stub("HkCollisionEvent_GetBodyA");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkCollisionEvent_GetBodyB(_instance: *mut c_void) -> *mut c_void {
-    stub("HkCollisionEvent_GetBodyB");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
 pub extern "C" fn HkCollisionEvent_SetImpulse(_instance: *mut c_void, _impulse: f32) -> i32 {
     stub("HkCollisionEvent_SetImpulse");
     unsafe { std::mem::zeroed() }
@@ -918,23 +692,6 @@ pub extern "C" fn HkCollisionEvent_SetImpulseScaling(
     _maxAccel: f32,
 ) {
     stub("HkCollisionEvent_SetImpulseScaling");
-}
-#[no_mangle]
-pub extern "C" fn HkCollisionEvent_GetContactPointCount(_instance: *mut c_void) -> i32 {
-    stub("HkCollisionEvent_GetContactPointCount");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkCollisionEvent_Disable(_instance: *mut c_void) {
-    stub("HkCollisionEvent_Disable");
-}
-#[no_mangle]
-pub extern "C" fn HkCollisionEvent_GetContactPointPropertiesAt(
-    _instance: *mut c_void,
-    _index: i32,
-) -> *mut c_void {
-    stub("HkCollisionEvent_GetContactPointPropertiesAt");
-    unsafe { std::mem::zeroed() }
 }
 #[no_mangle]
 pub extern "C" fn HkConstraint_ReplaceEntity(
@@ -1053,83 +810,6 @@ pub extern "C" fn HkConstraintStabilizationUtil_StabilizeRagdollInertias(
     unsafe { std::mem::zeroed() }
 }
 #[no_mangle]
-pub extern "C" fn HkContactListener_Create(
-    _onContact: *mut c_void,
-    _collisionAdded: *mut c_void,
-    _collisionRemoved: *mut c_void,
-    _callbackLimit: i32,
-) -> *mut c_void {
-    stub("HkContactListener_Create");
-    placeholder("HkContactListener_Create")
-}
-#[no_mangle]
-pub extern "C" fn HkContactListener_SetCallbackLimit(_instance: *mut c_void, _value: i32) {
-    stub("HkContactListener_SetCallbackLimit");
-}
-#[no_mangle]
-pub extern "C" fn HkContactListener_ResetLimit(_instance: *mut c_void) {
-    stub("HkContactListener_ResetLimit");
-}
-#[no_mangle]
-pub extern "C" fn HkContactPoint_GetPosition(_instance: *mut c_void) -> Vector3 {
-    stub("HkContactPoint_GetPosition");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkContactPoint_SetPosition(_instance: *mut c_void, _value: Vector3) {
-    stub("HkContactPoint_SetPosition");
-}
-#[no_mangle]
-pub extern "C" fn HkContactPoint_GetNormalAndDistance(_instance: *mut c_void) -> Vector4 {
-    stub("HkContactPoint_GetNormalAndDistance");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkContactPoint_SetNormalAndDistance(_instance: *mut c_void, _value: Vector4) {
-    stub("HkContactPoint_SetNormalAndDistance");
-}
-#[no_mangle]
-pub extern "C" fn HkContactPoint_GetNormal(_instance: *mut c_void) -> Vector3 {
-    stub("HkContactPoint_GetNormal");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkContactPoint_SetNormal(_instance: *mut c_void, _value: Vector3) {
-    stub("HkContactPoint_SetNormal");
-}
-#[no_mangle]
-pub extern "C" fn HkContactPoint_GetDistance(_instance: *mut c_void) -> f32 {
-    stub("HkContactPoint_GetDistance");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkContactPoint_SetDistance(_instance: *mut c_void, _value: f32) {
-    stub("HkContactPoint_SetDistance");
-}
-#[no_mangle]
-pub extern "C" fn HkContactPoint_Flip(_instance: *mut c_void) {
-    stub("HkContactPoint_Flip");
-}
-#[no_mangle]
-pub extern "C" fn HkContactPointEvent_GetBase(_instance: *mut c_void) -> *mut c_void {
-    stub("HkContactPointEvent_GetBase");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkContactPointEvent_IsToi(_instance: *mut c_void) -> i32 {
-    stub("HkContactPointEvent_IsToi");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkContactPointEvent_GetSeparatingVelocity(_instance: *mut c_void) -> f32 {
-    stub("HkContactPointEvent_GetSeparatingVelocity");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkContactPointEvent_SetSeparatingVelocity(_instance: *mut c_void, _value: f32) {
-    stub("HkContactPointEvent_SetSeparatingVelocity");
-}
-#[no_mangle]
 pub extern "C" fn HkContactPointEvent_GetRotateNormal(_instance: *mut c_void) -> f32 {
     stub("HkContactPointEvent_GetRotateNormal");
     unsafe { std::mem::zeroed() }
@@ -1137,21 +817,6 @@ pub extern "C" fn HkContactPointEvent_GetRotateNormal(_instance: *mut c_void) ->
 #[no_mangle]
 pub extern "C" fn HkContactPointEvent_SetRotateNormal(_instance: *mut c_void, _value: f32) {
     stub("HkContactPointEvent_SetRotateNormal");
-}
-#[no_mangle]
-pub extern "C" fn HkContactPointEvent_GetEventType(_instance: *mut c_void) -> i32 {
-    stub("HkContactPointEvent_GetEventType");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkContactPointEvent_GetContactPoint(_instance: *mut c_void) -> *mut c_void {
-    stub("HkContactPointEvent_GetContactPoint");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkContactPointEvent_GetContactProperties(_instance: *mut c_void) -> *mut c_void {
-    stub("HkContactPointEvent_GetContactProperties");
-    unsafe { std::mem::zeroed() }
 }
 #[no_mangle]
 pub extern "C" fn HkContactPointEvent_GetFiringCallbacksForFullManifold(
@@ -1173,124 +838,6 @@ pub extern "C" fn HkContactPointEvent_GetLastCallbackForFullManifold(
 ) -> i32 {
     stub("HkContactPointEvent_GetLastCallbackForFullManifold");
     unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkContactPointEvent_GetContactPointId(_instance: *mut c_void) -> u16 {
-    stub("HkContactPointEvent_GetContactPointId");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkContactPointEvent_AccessVelocities(_instance: *mut c_void, _bodyIndex: i32) {
-    stub("HkContactPointEvent_AccessVelocities");
-}
-#[no_mangle]
-pub extern "C" fn HkContactPointEvent_UpdateVelocities(_instance: *mut c_void, _bodyIndex: i32) {
-    stub("HkContactPointEvent_UpdateVelocities");
-}
-#[no_mangle]
-pub extern "C" fn HkContactPointEvent_GetShapeKey(_instance: *mut c_void, _bodyIdx: i32) -> u32 {
-    stub("HkContactPointEvent_GetShapeKey");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkContactPointEvent_GetShapeKeyWithShapeID(
-    _instance: *mut c_void,
-    _bodyIdx: i32,
-    _shapeIdx: i32,
-) -> u32 {
-    stub("HkContactPointEvent_GetShapeKeyWithShapeID");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkContactPointProperties_GetImpulseApplied(_instance: *mut c_void) -> f32 {
-    stub("HkContactPointProperties_GetImpulseApplied");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkContactPointProperties_GetInternalSolverData(_instance: *mut c_void) -> f32 {
-    stub("HkContactPointProperties_GetInternalSolverData");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkContactPointProperties_WasUsed(_instance: *mut c_void) -> i32 {
-    stub("HkContactPointProperties_WasUsed");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkContactPointProperties_GetFriction(_instance: *mut c_void) -> f32 {
-    stub("HkContactPointProperties_GetFriction");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkContactPointProperties_SetFriction(_instance: *mut c_void, _value: f32) {
-    stub("HkContactPointProperties_SetFriction");
-}
-#[no_mangle]
-pub extern "C" fn HkContactPointProperties_GetRestitution(_instance: *mut c_void) -> f32 {
-    stub("HkContactPointProperties_GetRestitution");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkContactPointProperties_SetRestitution(_instance: *mut c_void, _value: f32) {
-    stub("HkContactPointProperties_SetRestitution");
-}
-#[no_mangle]
-pub extern "C" fn HkContactPointProperties_IsPotential(_instance: *mut c_void) -> i32 {
-    stub("HkContactPointProperties_IsPotential");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkContactPointProperties_GetMaxImpulsePerStep(_instance: *mut c_void) -> f32 {
-    stub("HkContactPointProperties_GetMaxImpulsePerStep");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkContactPointProperties_SetMaxImpulsePerStep(
-    _instance: *mut c_void,
-    _value: f32,
-) {
-    stub("HkContactPointProperties_SetMaxImpulsePerStep");
-}
-#[no_mangle]
-pub extern "C" fn HkContactPointProperties_GetMaxImpulse(_instance: *mut c_void) -> f32 {
-    stub("HkContactPointProperties_GetMaxImpulse");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkContactPointProperties_SetMaxImpulse(_instance: *mut c_void, _value: f32) {
-    stub("HkContactPointProperties_SetMaxImpulse");
-}
-#[no_mangle]
-pub extern "C" fn HkContactPointProperties_GetIsDisabled(_instance: *mut c_void) -> i32 {
-    stub("HkContactPointProperties_GetIsDisabled");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkContactPointProperties_SetIsDisabled(_instance: *mut c_void, _value: u8) {
-    stub("HkContactPointProperties_SetIsDisabled");
-}
-#[no_mangle]
-pub extern "C" fn HkContactPointProperties_GetIsNew(_instance: *mut c_void) -> i32 {
-    stub("HkContactPointProperties_GetIsNew");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkContactPointProperties_SetIsNew(_instance: *mut c_void, _value: u8) {
-    stub("HkContactPointProperties_SetIsNew");
-}
-#[no_mangle]
-pub extern "C" fn HkContactPointProperties_GetUserData(_instance: *mut c_void) -> u32 {
-    stub("HkContactPointProperties_GetUserData");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkContactPointProperties_SetUserData(_instance: *mut c_void, _value: u32) {
-    stub("HkContactPointProperties_SetUserData");
-}
-#[no_mangle]
-pub extern "C" fn HkContactSoundListener_Create(_onContact: *mut c_void) -> *mut c_void {
-    stub("HkContactSoundListener_Create");
-    placeholder("HkContactSoundListener_Create")
 }
 #[no_mangle]
 pub extern "C" fn HkConvexShape_GetConvexShapeFromCompoundShape(
@@ -1586,14 +1133,6 @@ pub extern "C" fn HKEntity_RemoveEntityListener(_instance: *mut c_void, _listene
     stub("HKEntity_RemoveEntityListener");
 }
 #[no_mangle]
-pub extern "C" fn HkEntity_SetContactListener(
-    _instance: *mut c_void,
-    _listener: *mut c_void,
-    _value: u8,
-) {
-    stub("HkEntity_SetContactListener");
-}
-#[no_mangle]
 pub extern "C" fn HkEntity_GetQuality(_instance: *mut c_void) -> i32 {
     stub("HkEntity_GetQuality");
     unsafe { std::mem::zeroed() }
@@ -1616,15 +1155,6 @@ pub extern "C" fn HkEntity_IsFixedOrKeyframed(_instance: *mut c_void) -> i32 {
 pub extern "C" fn HkRigidBody_GetMotionType(_instance: *mut c_void) -> i32 {
     stub("HkRigidBody_GetMotionType");
     unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkEntity_GetContactPointCallbackDelay(_instance: *mut c_void) -> i32 {
-    stub("HkEntity_GetContactPointCallbackDelay");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkEntity_SetContactPointCallbackDelay(_instance: *mut c_void, _value: i32) {
-    stub("HkEntity_SetContactPointCallbackDelay");
 }
 #[no_mangle]
 pub extern "C" fn HkEntity_SetProperty(_instance: *mut c_void, _key: i32, _v: f32) {
@@ -2260,63 +1790,12 @@ pub extern "C" fn HkPrismaticConstraintData_GetCurrentPosition(_constraint: *mut
     unsafe { std::mem::zeroed() }
 }
 #[no_mangle]
-pub extern "C" fn HkPhysicsSystem_IsActive(_instance: *mut c_void) -> i32 {
-    stub("HkPhysicsSystem_IsActive");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkPhysicsSystem_SetActive(_instance: *mut c_void, _value: u8) {
-    stub("HkPhysicsSystem_SetActive");
-}
-#[no_mangle]
-pub extern "C" fn HkPhysicsSystem_RecreateConstraints(_instance: *mut c_void) {
-    stub("HkPhysicsSystem_RecreateConstraints");
-}
-#[no_mangle]
-pub extern "C" fn HkPhysicsSystem_GetConstraintDataFromSystem(
-    _instance: *mut c_void,
-    _constraintBuffer: *mut c_void,
-) {
-    stub("HkPhysicsSystem_GetConstraintDataFromSystem");
-}
-#[no_mangle]
-pub extern "C" fn HkPhysicsSystem_GetName(_instance: *mut c_void) -> *mut c_void {
-    stub("HkPhysicsSystem_GetName");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkPhysicsSystem_LoadRagdollFromFile(_fileName: *const c_char) -> *mut c_void {
-    stub("HkPhysicsSystem_LoadRagdollFromFile");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkPhysicsSystem_LoadRagdollFromBuffer(
-    _buffer: *mut c_void,
-    _length: i32,
-) -> *mut c_void {
-    stub("HkPhysicsSystem_LoadRagdollFromBuffer");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkPhysicsSystem_InitFromData(
-    _loadedData: *mut c_void,
-    _physicsSystem: *mut c_void,
-    _bodyBuffer: *mut c_void,
-) -> i32 {
-    stub("HkPhysicsSystem_InitFromData");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
 pub extern "C" fn HkpInertiaTensorComputer_OptimizeInertiasOfConstraintTree(
     _constraints: *mut c_void,
     _size: i32,
     _rigidBody: *mut c_void,
 ) {
     stub("HkpInertiaTensorComputer_OptimizeInertiasOfConstraintTree");
-}
-#[no_mangle]
-pub extern "C" fn HkPhysicsSystem_Release(_physicsSystem: *mut c_void) {
-    stub("HkPhysicsSystem_Release");
 }
 #[no_mangle]
 pub extern "C" fn HkRagdollConstraintData_GetPlaneMinAngularLimit(_instance: *mut c_void) -> f32 {
@@ -2418,13 +1897,6 @@ pub extern "C" fn HkReferenceObject_DebugRemoveRef(_instance: *mut c_void) {
 pub extern "C" fn HkReferenceObject_ReferenceCount(_instance: *mut c_void) -> i32 {
     stub("HkReferenceObject_ReferenceCount");
     unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkRigidBody_SetNumShapeKeysInContactPointProperties(
-    _instance: *mut c_void,
-    _value: i32,
-) {
-    stub("HkRigidBody_SetNumShapeKeysInContactPointProperties");
 }
 #[no_mangle]
 pub extern "C" fn HkRigidBody_GetResponseModifiers(_instance: *mut c_void) -> i32 {
@@ -2623,18 +2095,6 @@ pub extern "C" fn HkRigidBodyCinfo_GetMaxLinearVelocity(_instance: *mut c_void) 
 pub extern "C" fn HkRigidBodyCinfo_GetMaxAngularVelocity(_instance: *mut c_void) -> f32 {
     stub("HkRigidBodyCinfo_GetMaxAngularVelocity");
     unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkRigidBodyCinfo_GetContactPointCallbackDelay(_instance: *mut c_void) -> u16 {
-    stub("HkRigidBodyCinfo_GetContactPointCallbackDelay");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkRigidBodyCinfo_SetContactPointCallbackDelay(
-    _instance: *mut c_void,
-    _value: u16,
-) {
-    stub("HkRigidBodyCinfo_SetContactPointCallbackDelay");
 }
 #[no_mangle]
 pub extern "C" fn HkRigidBodyCinfo_GetAllowedPenetrationDepth(_instance: *mut c_void) -> f32 {
@@ -3629,10 +3089,6 @@ pub extern "C" fn HkWorld_GetDeactivationRotationSqrdB(_world: *mut c_void) -> f
 #[no_mangle]
 pub extern "C" fn HkWorld_SetDeactivationRotationSqrdB(_world: *mut c_void, _value: f32) {
     stub("HkWorld_SetDeactivationRotationSqrdB");
-}
-#[no_mangle]
-pub extern "C" fn HkWorld_AddWorldExtension(_world: *mut c_void, _extension: *mut c_void) {
-    stub("HkWorld_AddWorldExtension");
 }
 #[no_mangle]
 pub extern "C" fn HkPhysicsContext_Create() -> *mut c_void {

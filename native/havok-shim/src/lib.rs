@@ -5,11 +5,27 @@
 // The exports carry Havok.dll's names, and the crate is named Havok for libHavok.so.
 #![allow(non_snake_case)]
 
+/// Inside the engine step (a contact callback into managed code) the backend can't be
+/// changed: queues the call for right after the step and returns.
+macro_rules! defer_in_step {
+    ($call:expr) => {
+        if crate::world::in_step() {
+            crate::world::defer(move || {
+                $call;
+            });
+            return;
+        }
+    };
+}
+
 mod abi;
 mod backend;
+mod character;
 mod constraints;
+mod contacts;
 mod generated;
 mod grid;
+mod ragdoll;
 mod shapes;
 mod tagfile;
 mod voxels;

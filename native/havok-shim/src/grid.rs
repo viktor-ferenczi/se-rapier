@@ -113,26 +113,29 @@ struct IntermediateBuffer {
 }
 
 pub fn write_shapes(buf: *mut c_void, shapes: &[*mut Shape]) {
+    write_buffer(buf, shapes)
+}
+
+/// Writes `items` into an intermediate buffer, allocating a bigger one when the managed
+/// side's is too small.
+pub fn write_buffer<T: Copy>(buf: *mut c_void, items: &[T]) {
     if buf.is_null() {
         return;
     }
     let b = unsafe { &mut *(buf as *mut IntermediateBuffer) };
-    let bytes = std::mem::size_of_val(shapes);
+    let bytes = std::mem::size_of_val(items);
     let mut target = b.buffer;
     if bytes > b.capacity as usize {
-        let block = vec![std::ptr::null_mut::<Shape>(); shapes.len()].into_boxed_slice();
-        target = Box::into_raw(block) as *mut c_void;
+        target = Box::into_raw(vec![0u8; bytes].into_boxed_slice()) as *mut c_void;
         b.buffer = target;
         b.unmanaged = 1;
         UNMANAGED
             .lock()
             .unwrap()
             .get_or_insert_with(HashMap::new)
-            .insert(target as usize, shapes.len());
+            .insert(target as usize, bytes);
     }
-    unsafe {
-        std::ptr::copy_nonoverlapping(shapes.as_ptr(), target as *mut *mut Shape, shapes.len())
-    };
+    unsafe { std::ptr::copy_nonoverlapping(items.as_ptr() as *const u8, target as *mut u8, bytes) };
     b.size = bytes as i32;
 }
 
@@ -146,7 +149,7 @@ pub extern "C" fn HkIntermediateBuffer_ReleaseUnmanaged(p: *mut c_void) {
         .get_or_insert_with(HashMap::new)
         .remove(&(p as usize))
     {
-        drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(p as *mut *mut Shape, n)) });
+        drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(p as *mut u8, n)) });
     }
 }
 

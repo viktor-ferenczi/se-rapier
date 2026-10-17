@@ -5,7 +5,7 @@
 use crate::abi::*;
 use crate::backend::{JointDesc, JointKind, Q, V3};
 use crate::shapes::{decompose, v3};
-use crate::world::{body, World, BIG};
+use crate::world::{body, lock, World};
 use std::ffi::c_void;
 
 /// Marks constraint data this module created (stubbed data types are zeroed blocks).
@@ -13,6 +13,8 @@ const MAGIC: u64 = 0x4b43_4f4e_5354_5231;
 
 pub enum DataKind {
     Fixed,
+    /// Ragdoll joints: a ball socket (the cone and twist limits aren't simulated yet)
+    Ragdoll,
     Hinge {
         motor: *mut Motor,
         motor_enabled: bool,
@@ -80,6 +82,7 @@ fn frame(pivot: Vector3, axis: Vector3, perp: Vector3) -> (V3, Q) {
 fn desc(d: &Data) -> JointDesc {
     let kind = match &d.kind {
         DataKind::Fixed => JointKind::Fixed,
+        DataKind::Ragdoll => JointKind::Ball,
         DataKind::Hinge {
             motor,
             motor_enabled,
@@ -139,6 +142,29 @@ fn refresh(d: *mut c_void) {
     }
 }
 
+/// A constraint between bodies `a` and `b` of a loaded physics system (the ragdoll),
+/// with its data: (constraint, data).
+pub fn system_joint(
+    a: *mut c_void,
+    b: *mut c_void,
+    ragdoll: bool,
+    fa: (V3, Q),
+    fb: (V3, Q),
+) -> (*mut c_void, *mut c_void) {
+    let d = new_data(if ragdoll {
+        DataKind::Ragdoll
+    } else {
+        DataKind::Hinge {
+            motor: std::ptr::null_mut(),
+            motor_enabled: false,
+        }
+    });
+    if let Some(dd) = unsafe { data(d) } {
+        (dd.f1, dd.f2) = (fa, fb);
+    }
+    (HkConstraint_Create(a, b, d, 0), d)
+}
+
 // ---- constraint data ----
 
 #[no_mangle]
@@ -152,7 +178,10 @@ pub extern "C" fn HkFixedConstraintData_SetInBodySpaceInternal(
     pivot_a: Matrix,
     pivot_b: Matrix,
 ) {
-    let _g = BIG.lock().unwrap();
+    defer_in_step!(HkFixedConstraintData_SetInBodySpaceInternal(
+        d, pivot_a, pivot_b
+    ));
+    let _g = lock();
     if let Some(dd) = unsafe { data(d) } {
         dd.f1 = decompose(&pivot_a);
         dd.f2 = decompose(&pivot_b);
@@ -189,7 +218,10 @@ pub extern "C" fn HkLimitedHingeConstraintData_SetInBodySpaceInternal(
     perp_a: Vector3,
     perp_b: Vector3,
 ) {
-    let _g = BIG.lock().unwrap();
+    defer_in_step!(HkLimitedHingeConstraintData_SetInBodySpaceInternal(
+        d, pivot_a, pivot_b, axis_a, axis_b, perp_a, perp_b
+    ));
+    let _g = lock();
     if let Some(dd) = unsafe { data(d) } {
         dd.f1 = frame(pivot_a, axis_a, perp_a);
         dd.f2 = frame(pivot_b, axis_b, perp_b);
@@ -199,7 +231,8 @@ pub extern "C" fn HkLimitedHingeConstraintData_SetInBodySpaceInternal(
 
 #[no_mangle]
 pub extern "C" fn HkLimitedHingeConstraintData_SetMotor(d: *mut c_void, m: *mut c_void) {
-    let _g = BIG.lock().unwrap();
+    defer_in_step!(HkLimitedHingeConstraintData_SetMotor(d, m));
+    let _g = lock();
     if let Some(Data {
         kind: DataKind::Hinge { motor, .. },
         ..
@@ -216,7 +249,8 @@ pub extern "C" fn HkLimitedHingeConstraintData_SetMotorEnabled(
     _c: *mut c_void,
     enabled: u8,
 ) {
-    let _g = BIG.lock().unwrap();
+    defer_in_step!(HkLimitedHingeConstraintData_SetMotorEnabled(d, _c, enabled));
+    let _g = lock();
     if let Some(Data {
         kind: DataKind::Hinge { motor_enabled, .. },
         ..
@@ -251,7 +285,8 @@ pub extern "C" fn HkVelocityConstraintMotor_Create(target: f32, max_force: f32) 
 
 #[no_mangle]
 pub extern "C" fn HkVelocityConstraintMotor_SetVelocityTarget(m: *mut c_void, v: f32) {
-    let _g = BIG.lock().unwrap();
+    defer_in_step!(HkVelocityConstraintMotor_SetVelocityTarget(m, v));
+    let _g = lock();
     unsafe { (*(m as *mut Motor)).target = v as f64 };
     refresh_motor(m);
 }
@@ -275,7 +310,8 @@ pub extern "C" fn HkVelocityConstraintMotor_GetVelocityTarget(m: *mut c_void) ->
 
 #[no_mangle]
 pub extern "C" fn HkLimitedForceConstraintMotor_SetMaxForce(m: *mut c_void, v: f32) {
-    let _g = BIG.lock().unwrap();
+    defer_in_step!(HkLimitedForceConstraintMotor_SetMaxForce(m, v));
+    let _g = lock();
     unsafe { (*(m as *mut Motor)).max_force = v as f64 };
     refresh_motor(m);
 }
@@ -325,7 +361,8 @@ pub extern "C" fn HkConstraint_GetEnabled(c: *mut c_void) -> i32 {
 
 #[no_mangle]
 pub extern "C" fn HkConstraint_SetEnabled(c: *mut c_void, v: u8) {
-    let _g = BIG.lock().unwrap();
+    defer_in_step!(HkConstraint_SetEnabled(c, v));
+    let _g = lock();
     let c = unsafe { constraint(c) };
     c.enabled = flag(v);
     if c.enabled {
@@ -399,8 +436,9 @@ fn notify(c: *mut c_void, added: bool) {
 
 #[no_mangle]
 pub extern "C" fn HkWorld_AddConstraint(w: *mut c_void, c: *mut c_void) {
+    defer_in_step!(HkWorld_AddConstraint(w, c));
     {
-        let _g = BIG.lock().unwrap();
+        let _g = lock();
         let cc = unsafe { constraint(c) };
         cc.world = w as *mut World;
         LIVE.lock().unwrap().push(c as usize);
@@ -411,8 +449,9 @@ pub extern "C" fn HkWorld_AddConstraint(w: *mut c_void, c: *mut c_void) {
 
 #[no_mangle]
 pub extern "C" fn HkWorld_RemoveConstraint(_w: *mut c_void, c: *mut c_void) {
+    defer_in_step!(HkWorld_RemoveConstraint(_w, c));
     {
-        let _g = BIG.lock().unwrap();
+        let _g = lock();
         let cc = unsafe { constraint(c) };
         detach(cc);
         cc.world = std::ptr::null_mut();

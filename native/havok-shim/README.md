@@ -54,9 +54,21 @@ version string (`<crate version>-dev` for local builds).
   bodies are about to reach, and every non-empty cell becomes a trimesh collider of the
   voxel body.
 - `world.rs`: worlds, rigid bodies, construction info, gravity actions, the group
-  filter, the character body, and the step. HavokWrapper reads entity transform,
+  filter and the step. HavokWrapper reads entity transform,
   rotation, velocities, motion type, island and world straight from native memory;
   `EntityMem` is that layout and `HkEntity_GetFieldOffsets` reports it.
+- `contacts.rs`: contact point, collision and contact sound events, contact point
+  properties and the break-off util (collision damage). Events for new contact points
+  run inside the step from the backend's contact hook, so friction, restitution and
+  disabled contacts the game sets there reach the solver in the same step; the others
+  run after it. Calls that would change the backend inside the step are queued until
+  it ends.
+- `character.rs`: `HkCharacterRigidBody`, the player's character: a dynamic body the
+  solver doesn't rotate, with Havok's state machine (on ground, jumping, in air, Keen's
+  flying state) and the ground check, tuned against the real Havok in the ABI bench
+  scene `character`.
+- `ragdoll.rs`: physics systems loaded from tagfiles, the character's ragdoll bodies
+  and constraints (ragdoll constraints become ball joints).
 - `constraints.rs`: fixed constraints (connectors, landing gear, pistons with their
   moving pivot) and limited hinges with a velocity motor (rotors) become joints;
   constraint listeners get their added and removed callbacks.
@@ -74,15 +86,16 @@ version string (`<crate version>-dev` for local builds).
 
 ## State
 
-Works: model collision loading, world creation with the game's solver settings (iterations times microsteps
-become Rapier solver iterations), rigid bodies with their shapes, mass properties,
-gravity actions and collision layers, the multithreaded step entry points, fixed and
-hinge joints with velocity motors, constraint listeners, voxel collision. Run through the SE1-0172
-`havok_bench` (scenes built the way the game builds them, through the C ABI), it
-reproduces the standalone Rapier results.
+Works: model collision loading, world creation with the game's solver settings
+(iterations times microsteps become Rapier solver iterations), rigid bodies with their
+shapes, mass properties, gravity actions and collision layers, the multithreaded step
+entry points, fixed and hinge joints with velocity motors, constraint listeners, voxel
+collision, contact events and collision damage, the character controller and the
+ragdoll. Run through the SE1-0172 `havok_bench` (scenes built the way the game builds
+them, through the C ABI), it reproduces the standalone Rapier results.
 
-Stubbed: contact point and collision callbacks (no collision damage, no sounds), ray
-casts and penetration queries (nothing is ever hit), phantoms (no triggers), the character controller (its body stays
-where the game puts it), wheels, malleable and other constraint types, break-off,
-deactivation, ragdolls, and every function in `generated.rs`. Convex transform shapes
-ignore their scale, which is 1 in every vanilla model.
+Stubbed: ray casts and penetration queries (nothing is ever hit), phantoms (no
+triggers), wheels, malleable and other constraint types, ragdoll joint limits, the
+impulse clipping at the break-off limit, deactivation, and every function in
+`generated.rs`. Convex transform shapes ignore their scale, which is 1 in every vanilla
+model.
