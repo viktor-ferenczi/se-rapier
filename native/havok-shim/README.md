@@ -1,0 +1,49 @@
+# havok-shim: Havok.dll's C ABI on Rapier
+
+Research prototype for SE1-0056. It builds a `libHavok.so` that exports every function
+of the `Havok.dll` C ABI the game's `HavokWrapper` calls (864, generated from the same
+declarations as linux-native-wrappers' `Havok.cpp`), so LinuxCompat loads it in place
+of the PE-loader wrapper. The physics behind it is Rapier (`rapier3d-f64` 0.36.1).
+Not a plugin yet: for a test, swap the built library into an isolated instance's
+LinuxCompat `Bin` folder.
+
+```bash
+python3 gen_stubs.py <linux-native-wrappers>/src/Havok.cpp   # after adding or removing exports
+cargo build --release                                       # target/release/libHavok.so
+```
+
+## Layout
+
+- `abi.rs`: the value types as HavokWrapper marshals them, stub logging.
+- `shapes.rs`: Havok shape objects (box, sphere, capsule, cylinder, convex vertices,
+  convex translate and transform, list, Keen's grid shape, BV, static compound,
+  compressed mesh) and the mass property computations, plus flattening a shape tree
+  into backend primitives.
+- `world.rs`: worlds, rigid bodies, construction info, gravity actions, the group
+  filter, the character body, and the step. HavokWrapper reads entity transform,
+  rotation, velocities, motion type, island and world straight from native memory;
+  `EntityMem` is that layout and `HkEntity_GetFieldOffsets` reports it.
+- `constraints.rs`: fixed constraints (connectors, landing gear, pistons with their
+  moving pivot) and limited hinges with a velocity motor (rotors) become joints;
+  constraint listeners get their added and removed callbacks.
+- `backend.rs`: the engine boundary. The ABI layer only calls the `Backend` trait with
+  flattened primitives, body descriptions and joint frames, so another engine (Jolt,
+  Bullet) is one more implementation of the trait. `RapierBackend` is the only one.
+- `generated.rs`: written by `gen_stubs.py`, a stub for every export without a hand
+  implementation. A stub logs its first call to stderr and returns zero; stubbed
+  `*_Create*` functions return a zeroed block so callers always get a handle.
+
+## State
+
+Works: world creation with the game's solver settings (iterations times microsteps
+become Rapier solver iterations), rigid bodies with their shapes, mass properties,
+gravity actions and collision layers, the multithreaded step entry points, fixed and
+hinge joints with velocity motors, constraint listeners. Run through the SE1-0172
+`havok_bench` (scenes built the way the game builds them, through the C ABI), it
+reproduces the standalone Rapier results.
+
+Stubbed: contact point and collision callbacks (no collision damage, no sounds), ray
+casts and penetration queries (nothing is ever hit), phantoms and the voxel uniform grid
+(no collision with voxels or triggers), the character controller (its body stays
+where the game puts it), wheels, malleable and other constraint types, break-off,
+deactivation, ragdolls, and every function in `generated.rs`.

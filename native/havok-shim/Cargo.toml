@@ -1,0 +1,17 @@
+[package]
+name = "havok-shim"
+version = "0.1.0"
+edition = "2021"
+description = "Drop-in libHavok.so for Space Engineers 1 with Rapier behind the Havok.dll C ABI (research prototype, SE1-0056)"
+license = "MIT"
+
+[lib]
+name = "Havok"
+crate-type = ["cdylib"]
+
+[dependencies]
+rapier3d-f64 = "=0.36.1"
+
+[profile.release]
+debug = 1
+panic = "abort"

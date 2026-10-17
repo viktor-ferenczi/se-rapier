@@ -1,0 +1,849 @@
+//! Havok shape objects, the shape exports the game uses, and flattening a shape tree
+//! into backend primitives.
+
+#![allow(non_snake_case)]
+
+use crate::abi::*;
+use crate::backend::{Geom, Prim, Q, V3};
+use std::ffi::c_void;
+
+/// HavokWrapper's HkShapeType values
+pub mod ty {
+    pub const SPHERE: i32 = 0;
+    pub const CYLINDER: i32 = 1;
+    pub const BOX: i32 = 3;
+    pub const CAPSULE: i32 = 4;
+    pub const CONVEX_VERTICES: i32 = 5;
+    pub const LIST: i32 = 8;
+    pub const CONVEX_TRANSLATE: i32 = 10;
+    pub const CONVEX_TRANSFORM: i32 = 11;
+    pub const TRANSFORM: i32 = 14;
+    pub const STATIC_COMPOUND: i32 = 16;
+    pub const BV_COMPRESSED_MESH: i32 = 17;
+    pub const USER0: i32 = 19; // Keen's grid shape and the voxel uniform grid
+    pub const BV: i32 = 30;
+    pub const PHANTOM_CALLBACK: i32 = 32;
+    pub const INVALID: i32 = 34;
+}
+
+pub enum Kind {
+    Box {
+        half: V3,
+    },
+    Sphere,
+    Capsule {
+        a: V3,
+        b: V3,
+    },
+    Cylinder {
+        a: V3,
+        b: V3,
+        cyl_radius: f64,
+    },
+    Convex {
+        points: Vec<V3>,
+    },
+    Translate {
+        child: *mut Shape,
+        t: V3,
+    },
+    Transform {
+        child: *mut Shape,
+        t: V3,
+        q: Q,
+        s: V3,
+    },
+    List {
+        children: Vec<*mut Shape>,
+    },
+    /// Keen's HkGridShape: each AddShapes call adds the shapes of one block
+    Grid {
+        cell: f64,
+        blocks: Vec<(Vec<*mut Shape>, Vector3S, Vector3S)>,
+    },
+    Bv {
+        child: *mut Shape,
+    },
+    StaticCompound {
+        instances: Vec<(*mut Shape, Matrix)>,
+    },
+    Mesh {
+        vertices: Vec<V3>,
+        triangles: Vec<[u32; 3]>,
+    },
+    /// Shapes the prototype gives no collision: phantoms, voxel uniform grids
+    Empty {
+        htype: i32,
+    },
+}
+
+pub struct Shape {
+    pub kind: Kind,
+    pub radius: f64,
+    pub user_data: u64,
+    pub refs: i32,
+}
+
+pub fn new_shape(kind: Kind, radius: f64) -> *mut c_void {
+    Box::into_raw(Box::new(Shape {
+        kind,
+        radius,
+        user_data: 0,
+        refs: 1,
+    })) as *mut c_void
+}
+
+pub unsafe fn shape<'a>(p: *mut c_void) -> &'a mut Shape {
+    &mut *(p as *mut Shape)
+}
+
+pub fn v3(v: Vector3) -> V3 {
+    V3::new(v.x as f64, v.y as f64, v.z as f64)
+}
+
+pub fn to_v3(v: V3) -> Vector3 {
+    Vector3 {
+        x: v.x as f32,
+        y: v.y as f32,
+        z: v.z as f32,
+    }
+}
+
+pub fn q(v: Quaternion) -> Q {
+    Q::from_xyzw(v.x as f64, v.y as f64, v.z as f64, v.w as f64).normalize()
+}
+
+/// Rotation and translation of a VRageMath matrix (row vectors)
+pub fn decompose(m: &Matrix) -> (V3, Q) {
+    let r = rapier3d_f64::glamx::DMat3::from_cols(
+        V3::new(m.m[0] as f64, m.m[1] as f64, m.m[2] as f64),
+        V3::new(m.m[4] as f64, m.m[5] as f64, m.m[6] as f64),
+        V3::new(m.m[8] as f64, m.m[9] as f64, m.m[10] as f64),
+    );
+    (
+        V3::new(m.m[12] as f64, m.m[13] as f64, m.m[14] as f64),
+        Q::from_mat3(&r).normalize(),
+    )
+}
+
+pub fn shape_type(s: &Shape) -> i32 {
+    match &s.kind {
+        Kind::Box { .. } => ty::BOX,
+        Kind::Sphere => ty::SPHERE,
+        Kind::Capsule { .. } => ty::CAPSULE,
+        Kind::Cylinder { .. } => ty::CYLINDER,
+        Kind::Convex { .. } => ty::CONVEX_VERTICES,
+        Kind::Translate { .. } => ty::CONVEX_TRANSLATE,
+        Kind::Transform { .. } => ty::CONVEX_TRANSFORM,
+        Kind::List { .. } => ty::LIST,
+        Kind::Grid { .. } => ty::USER0,
+        Kind::Bv { .. } => ty::BV,
+        Kind::StaticCompound { .. } => ty::STATIC_COMPOUND,
+        Kind::Mesh { .. } => ty::BV_COMPRESSED_MESH,
+        Kind::Empty { htype } => *htype,
+    }
+}
+
+/// Flattens a shape tree into primitives in the space of `pos`/`rot`.
+pub fn flatten(p: *mut Shape, pos: V3, rot: Q, out: &mut Vec<Prim>) {
+    if p.is_null() {
+        return;
+    }
+    let s = unsafe { &*p };
+    let prim = |geom| Prim {
+        pos,
+        rot,
+        radius: s.radius,
+        geom,
+    };
+    match &s.kind {
+        Kind::Box { half } => out.push(prim(Geom::Box { half: *half })),
+        Kind::Sphere => out.push(Prim {
+            pos,
+            rot,
+            radius: 0.0,
+            geom: Geom::Sphere { radius: s.radius },
+        }),
+        Kind::Capsule { a, b } => out.push(Prim {
+            pos,
+            rot,
+            radius: 0.0,
+            geom: Geom::Capsule {
+                a: *a,
+                b: *b,
+                radius: s.radius,
+            },
+        }),
+        Kind::Cylinder { a, b, cyl_radius } => out.push(prim(Geom::Cylinder {
+            a: *a,
+            b: *b,
+            radius: *cyl_radius,
+        })),
+        Kind::Convex { points } => out.push(prim(Geom::Convex {
+            points: points.clone(),
+        })),
+        Kind::Mesh {
+            vertices,
+            triangles,
+        } => out.push(Prim {
+            pos,
+            rot,
+            radius: 0.0,
+            geom: Geom::Mesh {
+                vertices: vertices.clone(),
+                triangles: triangles.clone(),
+            },
+        }),
+        Kind::Translate { child, t } => flatten(*child, pos + rot * *t, rot, out),
+        Kind::Transform { child, t, q, s: _ } => flatten(*child, pos + rot * *t, rot * *q, out),
+        Kind::List { children } => children.iter().for_each(|c| flatten(*c, pos, rot, out)),
+        Kind::Grid { blocks, .. } => blocks
+            .iter()
+            .flat_map(|b| &b.0)
+            .for_each(|c| flatten(*c, pos, rot, out)),
+        Kind::Bv { child } => flatten(*child, pos, rot, out),
+        Kind::StaticCompound { instances } => {
+            for (c, m) in instances {
+                let (t, r) = decompose(m);
+                flatten(*c, pos + rot * t, rot * r, out);
+            }
+        }
+        Kind::Empty { .. } => {}
+    }
+}
+
+/// Children a shape container iterates over, by shape key
+fn children(s: &Shape) -> Vec<*mut Shape> {
+    match &s.kind {
+        Kind::List { children } => children.clone(),
+        Kind::Grid { blocks, .. } => blocks.iter().flat_map(|b| b.0.iter().copied()).collect(),
+        Kind::StaticCompound { instances } => instances.iter().map(|i| i.0).collect(),
+        Kind::Translate { child, .. } | Kind::Transform { child, .. } | Kind::Bv { child } => {
+            vec![*child]
+        }
+        _ => vec![],
+    }
+}
+
+const NO_KEY: u32 = 0xFFFF_FFFF;
+
+unsafe fn shapes_from(ptr: *mut c_void, count: usize) -> Vec<*mut Shape> {
+    if ptr.is_null() {
+        return vec![];
+    }
+    std::slice::from_raw_parts(ptr as *const *mut Shape, count).to_vec()
+}
+
+// ---- creation ----
+
+#[no_mangle]
+pub extern "C" fn HkBoxShape_Create(half: Vector3) -> *mut c_void {
+    new_shape(Kind::Box { half: v3(half) }, 0.05)
+}
+
+#[no_mangle]
+pub extern "C" fn HkBoxShape_CreateWithConvexRadius(half: Vector3, radius: f32) -> *mut c_void {
+    new_shape(Kind::Box { half: v3(half) }, radius as f64)
+}
+
+#[no_mangle]
+pub extern "C" fn HkBoxShape_GetHalfExtents(p: *mut c_void) -> Vector3 {
+    match unsafe { &shape(p).kind } {
+        Kind::Box { half } => to_v3(*half),
+        _ => Vector3::default(),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn HkBoxShape_SetHalfExtents(p: *mut c_void, half: Vector3) {
+    if let Kind::Box { half: h } = unsafe { &mut shape(p).kind } {
+        *h = v3(half);
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn HkSphereShape_Create(radius: f32) -> *mut c_void {
+    new_shape(Kind::Sphere, radius as f64)
+}
+
+#[no_mangle]
+pub extern "C" fn HkCapsuleShape_Create(a: Vector3, b: Vector3, radius: f32) -> *mut c_void {
+    new_shape(Kind::Capsule { a: v3(a), b: v3(b) }, radius as f64)
+}
+
+#[no_mangle]
+pub extern "C" fn HkCylinderShape_Create(a: Vector3, b: Vector3, cyl_radius: f32) -> *mut c_void {
+    new_shape(
+        Kind::Cylinder {
+            a: v3(a),
+            b: v3(b),
+            cyl_radius: cyl_radius as f64,
+        },
+        0.05,
+    )
+}
+
+#[no_mangle]
+pub extern "C" fn HkCylinderShape_CreateWithConvexRadius(
+    a: Vector3,
+    b: Vector3,
+    cyl_radius: f32,
+    radius: f32,
+) -> *mut c_void {
+    new_shape(
+        Kind::Cylinder {
+            a: v3(a),
+            b: v3(b),
+            cyl_radius: cyl_radius as f64,
+        },
+        radius as f64,
+    )
+}
+
+#[no_mangle]
+pub extern "C" fn HkCylinderShape_SetNumberOfVirtualSideSegments(_n: i32) {}
+
+#[no_mangle]
+pub extern "C" fn HkConvexVerticesShape_Create(verts: *mut c_void, count: i32) -> *mut c_void {
+    HkConvexVerticesShape_CreateWithRadius(verts, count, 0, 0.05)
+}
+
+#[no_mangle]
+pub extern "C" fn HkConvexVerticesShape_CreateWithRadius(
+    verts: *mut c_void,
+    count: i32,
+    _shrink: u8,
+    radius: f32,
+) -> *mut c_void {
+    let points = if verts.is_null() {
+        vec![]
+    } else {
+        unsafe { std::slice::from_raw_parts(verts as *const Vector3, count.max(0) as usize) }
+            .iter()
+            .map(|v| v3(*v))
+            .collect()
+    };
+    new_shape(Kind::Convex { points }, radius as f64)
+}
+
+#[no_mangle]
+pub extern "C" fn HkConvexTranslateShape_CreateWithChild(
+    child: *mut c_void,
+    t: Vector3,
+    _ref_policy: i32,
+) -> *mut c_void {
+    let r = if child.is_null() {
+        0.0
+    } else {
+        unsafe { shape(child).radius }
+    };
+    new_shape(
+        Kind::Translate {
+            child: child as *mut Shape,
+            t: v3(t),
+        },
+        r,
+    )
+}
+
+#[no_mangle]
+pub extern "C" fn HkConvexTransformShape_CreateTranslated(
+    child: *mut c_void,
+    t: Vector3,
+    r: Quaternion,
+    s: Vector3,
+    _ref_policy: i32,
+) -> *mut c_void {
+    let radius = if child.is_null() {
+        0.0
+    } else {
+        unsafe { shape(child).radius }
+    };
+    new_shape(
+        Kind::Transform {
+            child: child as *mut Shape,
+            t: v3(t),
+            q: q(r),
+            s: v3(s),
+        },
+        radius,
+    )
+}
+
+#[no_mangle]
+pub extern "C" fn HkConvexTransformShape_Create(
+    child: *mut c_void,
+    m: Matrix,
+    _ref_policy: i32,
+) -> *mut c_void {
+    let (t, r) = decompose(&m);
+    let radius = if child.is_null() {
+        0.0
+    } else {
+        unsafe { shape(child).radius }
+    };
+    new_shape(
+        Kind::Transform {
+            child: child as *mut Shape,
+            t,
+            q: r,
+            s: V3::ONE,
+        },
+        radius,
+    )
+}
+
+#[no_mangle]
+pub extern "C" fn HkTransformShape_CreateWithTranslation(
+    child: *mut c_void,
+    t: Vector3,
+    r: Quaternion,
+) -> *mut c_void {
+    new_shape(
+        Kind::Transform {
+            child: child as *mut Shape,
+            t: v3(t),
+            q: q(r),
+            s: V3::ONE,
+        },
+        0.0,
+    )
+}
+
+#[no_mangle]
+pub extern "C" fn HkListShape_Create(
+    shapes: *mut c_void,
+    count: i32,
+    _ref_policy: i32,
+) -> *mut c_void {
+    new_shape(
+        Kind::List {
+            children: unsafe { shapes_from(shapes, count.max(0) as usize) },
+        },
+        0.0,
+    )
+}
+
+#[no_mangle]
+pub extern "C" fn HkListShape_GetTotalChildrenCount(p: *mut c_void) -> i32 {
+    children(unsafe { shape(p) }).len() as i32
+}
+
+#[no_mangle]
+pub extern "C" fn HkListShape_GetChildByIndex(p: *mut c_void, i: i32) -> *mut c_void {
+    children(unsafe { shape(p) })
+        .get(i as usize)
+        .copied()
+        .unwrap_or(std::ptr::null_mut()) as *mut c_void
+}
+
+#[no_mangle]
+pub extern "C" fn HkGridShape_Create(cell: f32, _policy: i32) -> *mut c_void {
+    new_shape(
+        Kind::Grid {
+            cell: cell as f64,
+            blocks: vec![],
+        },
+        0.0,
+    )
+}
+
+#[no_mangle]
+pub extern "C" fn HkGridShape_AddShapes(
+    p: *mut c_void,
+    shapes: *mut c_void,
+    count: u32,
+    min: Vector3S,
+    max: Vector3S,
+) {
+    let list = unsafe { shapes_from(shapes, count as usize) };
+    if let Kind::Grid { blocks, .. } = unsafe { &mut shape(p).kind } {
+        blocks.push((list, min, max));
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn HkGridShape_GetShapeCount(p: *mut c_void) -> i32 {
+    match unsafe { &shape(p).kind } {
+        Kind::Grid { blocks, .. } => blocks.iter().map(|b| b.0.len() as i32).sum(),
+        _ => 0,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn HkGridShape_GetCellSize(p: *mut c_void) -> f32 {
+    match unsafe { &shape(p).kind } {
+        Kind::Grid { cell, .. } => *cell as f32,
+        _ => 0.0,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn HkBvShape_Create(_bv: *mut c_void, child: *mut c_void) -> *mut c_void {
+    new_shape(
+        Kind::Bv {
+            child: child as *mut Shape,
+        },
+        0.0,
+    )
+}
+
+#[no_mangle]
+pub extern "C" fn HkStaticCompoundShape_Create(_ref_policy: i32) -> *mut c_void {
+    new_shape(Kind::StaticCompound { instances: vec![] }, 0.0)
+}
+
+#[no_mangle]
+pub extern "C" fn HkStaticCompoundShape_AddInstance(
+    p: *mut c_void,
+    child: *mut c_void,
+    m: Matrix,
+) -> i32 {
+    match unsafe { &mut shape(p).kind } {
+        Kind::StaticCompound { instances } => {
+            instances.push((child as *mut Shape, m));
+            instances.len() as i32 - 1
+        }
+        _ => -1,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn HkStaticCompoundShape_GetInstanceCount(p: *mut c_void) -> i32 {
+    match unsafe { &shape(p).kind } {
+        Kind::StaticCompound { instances } => instances.len() as i32,
+        _ => 0,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn HkStaticCompoundShape_Bake(_p: *mut c_void) {}
+
+#[no_mangle]
+pub extern "C" fn HkBvCompressedMeshShape_CreateUnsafe(
+    vertices: *mut c_void,
+    vcount: i32,
+    indices: *mut c_void,
+    icount: i32,
+    _materials: *mut c_void,
+    _mcount: i32,
+    _welding: i32,
+    radius: f32,
+) -> *mut c_void {
+    let (vertices, triangles) = unsafe {
+        let v = std::slice::from_raw_parts(vertices as *const Vector3, vcount.max(0) as usize);
+        let i = std::slice::from_raw_parts(indices as *const u32, icount.max(0) as usize);
+        (
+            v.iter().map(|x| v3(*x)).collect(),
+            i.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect(),
+        )
+    };
+    new_shape(
+        Kind::Mesh {
+            vertices,
+            triangles,
+        },
+        radius as f64,
+    )
+}
+
+#[no_mangle]
+pub extern "C" fn HkUniformGridShape_Create(_args: HkUniformGridShapeArgsPOD) -> *mut c_void {
+    new_shape(Kind::Empty { htype: ty::USER0 }, 0.0)
+}
+
+#[no_mangle]
+pub extern "C" fn HkUniformGridShape_GetShapeCount(_p: *mut c_void) -> i32 {
+    0
+}
+
+#[no_mangle]
+pub extern "C" fn HkUniformGridShape_GetMissingCellsInRange(
+    _p: *mut c_void,
+    _min: Vector3,
+    _max: Vector3,
+    _n: i32,
+    _buf: *mut c_void,
+) -> i32 {
+    0
+}
+
+#[no_mangle]
+pub extern "C" fn HkUniformGridShape_GetHitsAndClear(_p: *mut c_void) -> i32 {
+    0
+}
+
+#[no_mangle]
+pub extern "C" fn HkPhantomCallbackShape_Create(
+    _enter: *mut c_void,
+    _leave: *mut c_void,
+    _delete: *mut c_void,
+) -> *mut c_void {
+    new_shape(
+        Kind::Empty {
+            htype: ty::PHANTOM_CALLBACK,
+        },
+        0.0,
+    )
+}
+
+// ---- queries ----
+
+#[no_mangle]
+pub extern "C" fn HkShape_GetShapeType(p: *mut c_void) -> i32 {
+    if p.is_null() {
+        return ty::INVALID;
+    }
+    shape_type(unsafe { shape(p) })
+}
+
+#[no_mangle]
+pub extern "C" fn HkShape_IsConvex(p: *mut c_void) -> i32 {
+    matches!(
+        HkShape_GetShapeType(p),
+        ty::SPHERE
+            | ty::CYLINDER
+            | ty::BOX
+            | ty::CAPSULE
+            | ty::CONVEX_VERTICES
+            | ty::CONVEX_TRANSLATE
+            | ty::CONVEX_TRANSFORM
+    ) as i32
+}
+
+#[no_mangle]
+pub extern "C" fn HkShape_IsContainer(p: *mut c_void) -> i32 {
+    !children(unsafe { shape(p) }).is_empty() as i32
+}
+
+#[no_mangle]
+pub extern "C" fn HkShape_GetConvexRadius(p: *mut c_void) -> f32 {
+    unsafe { shape(p).radius as f32 }
+}
+
+#[no_mangle]
+pub extern "C" fn HkShape_GetReferenceCount(p: *mut c_void) -> i32 {
+    if p.is_null() {
+        0
+    } else {
+        unsafe { shape(p).refs }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn HkShape_AddReference(p: *mut c_void) {
+    unsafe { shape(p).refs += 1 }
+}
+
+#[no_mangle]
+pub extern "C" fn HkShape_RemoveReference(p: *mut c_void) {
+    unsafe { shape(p).refs -= 1 }
+}
+
+#[no_mangle]
+pub extern "C" fn HkShape_GetUserData(p: *mut c_void) -> u64 {
+    unsafe { shape(p).user_data }
+}
+
+#[no_mangle]
+pub extern "C" fn HkShape_SetUserData(p: *mut c_void, value: u64) {
+    unsafe { shape(p).user_data = value }
+}
+
+#[no_mangle]
+pub extern "C" fn HkShape_GetContainer(p: *mut c_void) -> *mut c_void {
+    if p.is_null() || children(unsafe { shape(p) }).is_empty() {
+        std::ptr::null_mut()
+    } else {
+        p
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn HkShapeContainer_GetFirstKey(p: *mut c_void) -> u32 {
+    if children(unsafe { shape(p) }).is_empty() {
+        NO_KEY
+    } else {
+        0
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn HkShapeContainer_GetNextKey(p: *mut c_void, key: u32) -> u32 {
+    if (key as usize + 1) < children(unsafe { shape(p) }).len() {
+        key + 1
+    } else {
+        NO_KEY
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn HkShapeContainer_GetShape(p: *mut c_void, key: u32) -> *mut c_void {
+    children(unsafe { shape(p) })
+        .get(key as usize)
+        .copied()
+        .unwrap_or(std::ptr::null_mut()) as *mut c_void
+}
+
+#[no_mangle]
+pub extern "C" fn HkShapeContainer_IsShapeKeyValid(p: *mut c_void, key: u32) -> i32 {
+    ((key as usize) < children(unsafe { shape(p) }).len()) as i32
+}
+
+// ---- mass properties ----
+
+fn diag(x: f64, y: f64, z: f64) -> Matrix {
+    let mut m = Matrix::default();
+    m.m[0] = x as f32;
+    m.m[5] = y as f32;
+    m.m[10] = z as f32;
+    m
+}
+
+#[no_mangle]
+pub extern "C" fn HkInertiaTensorComputer_ComputeBoxVolumeMassProperties(
+    h: Vector3,
+    mass: f32,
+    out_props: *mut c_void,
+) {
+    let (x, y, z, m) = (h.x as f64, h.y as f64, h.z as f64, mass as f64);
+    let k = m / 3.0;
+    out(
+        out_props,
+        HkMassProperties {
+            volume: (8.0 * x * y * z) as f32,
+            mass,
+            center_of_mass: Vector3::default(),
+            inertia_tensor: diag(
+                k * (y * y + z * z),
+                k * (x * x + z * z),
+                k * (x * x + y * y),
+            ),
+        },
+    );
+}
+
+#[no_mangle]
+pub extern "C" fn HkInertiaTensorComputer_ComputeSphereVolumeMassProperties(
+    r: f32,
+    mass: f32,
+    out_props: *mut c_void,
+) {
+    let i = 0.4 * mass as f64 * (r as f64).powi(2);
+    out(
+        out_props,
+        HkMassProperties {
+            volume: (4.0 / 3.0 * std::f64::consts::PI * (r as f64).powi(3)) as f32,
+            mass,
+            center_of_mass: Vector3::default(),
+            inertia_tensor: diag(i, i, i),
+        },
+    );
+}
+
+#[no_mangle]
+pub extern "C" fn HkInertiaTensorComputer_ComputeCylinderVolumeMassProperties(
+    a: Vector3,
+    b: Vector3,
+    r: f32,
+    mass: f32,
+    out_props: *mut c_void,
+) {
+    // Inertia of a cylinder along its own axis, then expressed in the frame of a and b
+    let (a, b, r, m) = (v3(a), v3(b), r as f64, mass as f64);
+    let axis = b - a;
+    let h = axis.length();
+    let (iz, ix) = (0.5 * m * r * r, m * (3.0 * r * r + h * h) / 12.0);
+    let d = axis.normalize_or(V3::Y);
+    let t = rapier3d_f64::glamx::DMat3::from_diagonal(V3::splat(ix))
+        + rapier3d_f64::glamx::DMat3::from_cols(d * d.x, d * d.y, d * d.z) * (iz - ix);
+    let mut it = Matrix::default();
+    for i in 0..3 {
+        for j in 0..3 {
+            it.m[i * 4 + j] = t.col(i)[j] as f32;
+        }
+    }
+    out(
+        out_props,
+        HkMassProperties {
+            volume: (std::f64::consts::PI * r * r * h) as f32,
+            mass,
+            center_of_mass: to_v3((a + b) / 2.0),
+            inertia_tensor: it,
+        },
+    );
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct MassElement {
+    props: HkMassProperties,
+    transform: Matrix,
+}
+
+#[no_mangle]
+pub extern "C" fn HkInertiaTensorComputer_Create() -> *mut c_void {
+    placeholder("HkInertiaTensorComputer_Create")
+}
+
+#[no_mangle]
+pub extern "C" fn HkInertiaTensorComputer_Release(_p: *mut c_void) {}
+
+/// Sums mass elements: masses, mass-weighted centers, and inertias moved to the common
+/// center with the parallel axis theorem (rotations of the elements applied).
+#[no_mangle]
+pub extern "C" fn HkInertiaTensorComputer_CombineMassPropertiesInstance(
+    _p: *mut c_void,
+    elements: *mut c_void,
+    count: i32,
+    out_props: *mut c_void,
+) {
+    use rapier3d_f64::glamx::DMat3;
+    let els = unsafe {
+        std::slice::from_raw_parts(elements as *const MassElement, count.max(0) as usize)
+    };
+    let (mut mass, mut volume, mut com) = (0.0, 0.0, V3::ZERO);
+    let mut parts = vec![];
+    for e in els {
+        let (t, r) = decompose(&e.transform);
+        let m = e.props.mass as f64;
+        let c = t + r * v3(e.props.center_of_mass);
+        let it = &e.props.inertia_tensor.m;
+        let local = DMat3::from_cols(
+            V3::new(it[0] as f64, it[1] as f64, it[2] as f64),
+            V3::new(it[4] as f64, it[5] as f64, it[6] as f64),
+            V3::new(it[8] as f64, it[9] as f64, it[10] as f64),
+        );
+        let rm = DMat3::from_quat(r);
+        parts.push((m, c, rm * local * rm.transpose()));
+        mass += m;
+        volume += e.props.volume as f64;
+        com += c * m;
+    }
+    if mass > 0.0 {
+        com /= mass;
+    }
+    let mut total = DMat3::ZERO;
+    for (m, c, i) in parts {
+        let d = c - com;
+        total += i
+            + (DMat3::from_diagonal(V3::splat(d.dot(d)))
+                - DMat3::from_cols(d * d.x, d * d.y, d * d.z))
+                * m;
+    }
+    let mut it = Matrix::default();
+    for i in 0..3 {
+        for j in 0..3 {
+            it.m[i * 4 + j] = total.col(i)[j] as f32;
+        }
+    }
+    out(
+        out_props,
+        HkMassProperties {
+            volume: volume as f32,
+            mass: mass as f32,
+            center_of_mass: to_v3(com),
+            inertia_tensor: it,
+        },
+    );
+}
