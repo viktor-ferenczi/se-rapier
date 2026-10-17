@@ -186,6 +186,20 @@ public abstract class Scenario
 
     protected void ResetStart(Vector3D p) => startPos = p;
 
+    /// The normal of a ramp tilted by `deg`, going down towards Tangent
+    protected Vector3D RampUp(double deg)
+    {
+        var a = deg * Math.PI / 180;
+        return Up * Math.Cos(a) + Tangent * Math.Sin(a);
+    }
+
+    /// Down the ramp, along its surface
+    protected Vector3D RampDown(double deg)
+    {
+        var a = deg * Math.PI / 180;
+        return Tangent * Math.Cos(a) - Up * Math.Sin(a);
+    }
+
     /// The entity whose motion goes to probe.tsv
     protected virtual MyEntity Tracked => Grids[0];
 
@@ -248,7 +262,8 @@ public abstract class Scenario
         int nz,
         Vector3D center,
         Vector3 velocity = default,
-        bool isStatic = false
+        bool isStatic = false,
+        double tiltDeg = 0
     )
     {
         var edge = size == MyCubeSize.Large ? 2.5 : 0.5;
@@ -272,10 +287,11 @@ public abstract class Scenario
                 }
             );
         var forward = Vector3D.Cross(Tangent, Up);
-        var m = MatrixD.CreateWorld(Vector3D.Zero, forward, Up);
+        var up = RampUp(tiltDeg);
+        var m = MatrixD.CreateWorld(Vector3D.Zero, forward, up);
         var offset = new Vector3D((nx - 1) * edge / 2, (ny - 1) * edge / 2, (nz - 1) * edge / 2);
         var origin = center - Vector3D.TransformNormal(offset, m);
-        ob.PositionAndOrientation = new MyPositionAndOrientation(origin, forward, Up);
+        ob.PositionAndOrientation = new MyPositionAndOrientation(origin, forward, up);
         ob.LinearVelocity = velocity;
         MyAPIGateway.Entities.RemapObjectBuilder(ob);
         var grid = (MyCubeGrid)MyEntities.CreateFromObjectBuilderAndAdd(ob, false);
@@ -301,6 +317,10 @@ public static class Scenarios
             "char_walk" => new CharWalk(),
             "char_platform" => new CharPlatform(),
             "char_jetpack" => new CharJetpack(),
+            "slide_small" => new SlideSmall(),
+            "grid_slide" => new GridSlide(),
+            "char_ramp" => new CharRamp(),
+            _ when name.StartsWith("ramp") => new Ramp(double.Parse(name.Substring(4))),
             _ => null,
         };
 
@@ -322,6 +342,60 @@ public static class Scenarios
             var half = ny * (size == MyCubeSize.Large ? 2.5 : 0.5) / 2;
             Grid(size, nx, ny, nz, Surface + Up * (half + drop + 1));
         }
+    }
+
+    // A small grid pushed along the surface at 10 m/s
+    private class SlideSmall : Scenario
+    {
+        protected override void Setup() =>
+            Grid(MyCubeSize.Small, 3, 1, 3, Surface + Up * 0.6, (Vector3)(Tangent * 10));
+    }
+
+    // A small grid pushed at 10 m/s along a static large grid platform 30 m above the terrain
+    private class GridSlide : Scenario
+    {
+        protected override void Setup()
+        {
+            var platform = Surface + Up * 30;
+            var g = Grid(
+                MyCubeSize.Small,
+                3,
+                1,
+                3,
+                platform + Up * (1.25 + 0.26) - Tangent * 12,
+                (Vector3)(Tangent * 10)
+            );
+            Grid(MyCubeSize.Large, 12, 1, 4, platform, default, isStatic: true);
+        }
+    }
+
+    // A small grid set down on a static large grid ramp tilted by the given angle: does it
+    // slide, and how fast
+    private class Ramp : Scenario
+    {
+        private readonly double deg;
+
+        public Ramp(double deg) => this.deg = deg;
+
+        protected override void Setup()
+        {
+            var center = Surface + Up * 30;
+            var up = RampUp(deg);
+            Grid(
+                MyCubeSize.Small,
+                3,
+                1,
+                3,
+                center + up * (1.25 + 0.26) - RampDown(deg) * 6,
+                default,
+                false,
+                deg
+            );
+            Grid(MyCubeSize.Large, 8, 1, 4, center, default, isStatic: true, tiltDeg: deg);
+        }
+
+        protected override double Height(MyEntity g) =>
+            Vector3D.Dot(Pos(g) - (Surface + Up * 30), RampUp(deg));
     }
 
     // The local character: out of its seat, placed on the spot, driven like the player
@@ -381,6 +455,41 @@ public static class Scenarios
         {
             MovePatch.Forced = null;
             base.Cleanup();
+        }
+    }
+
+    // Stand on a 30 degree static grid ramp, walk up, stand, walk down
+    private class CharRamp : Walker
+    {
+        protected override double Duration => 13;
+        private const double Deg = 30;
+        protected override Vector3D Feet => Surface + Up * 30 + RampUp(Deg) * (1.25 + 0.2);
+
+        protected override void Setup()
+        {
+            Grid(
+                MyCubeSize.Large,
+                8,
+                1,
+                4,
+                Surface + Up * 12,
+                default,
+                isStatic: true,
+                tiltDeg: Deg
+            );
+            base.Setup();
+        }
+
+        protected override double Height(MyEntity g) =>
+            Vector3D.Dot(Pos(g) - (Surface + Up * 30), RampUp(Deg));
+
+        protected override void Drive(double t)
+        {
+            // The character faces down the ramp (Tangent): back up it, then walk down
+            if (t >= 3 && t < 4.5)
+                Move(0, 0, 1);
+            else if (t >= 8 && t < 9.5)
+                Move(0, 0, -1);
         }
     }
 

@@ -11,6 +11,8 @@
 //   voxel_drop_large    3x2x3 large grid dropped 5 m onto flat voxel ground
 //   voxel_slope15/30    small grid released on a 15 or 30 degree voxel slope
 //   voxel_slide         large grid pushed at 10 m/s over bumpy voxel ground
+//   flat_slide_small/large  3x1x3 grid resting on flat voxel ground pushed to 10 m/s
+//   grid_slide          small grid on a static large grid floor pushed to 10 m/s
 //   voxel_invalidate    the cells under a resting grid invalidated and rebuilt
 //   contact_api         the contact and collision events of a box dropped on a floor
 //   character           the astronaut's HkCharacterRigidBody (MyCharacterProxy's settings)
@@ -554,6 +556,13 @@ static void character(void *queue, void *pool)
     }
 }
 
+// BENCH_FRICTION sets the friction of both bodies (default 0.5, Havok's default)
+static float bench_friction()
+{
+    const char *fr = std::getenv("BENCH_FRICTION");
+    return fr ? float(std::atof(fr)) : 0.5f;
+}
+
 static double slope(double deg) { return std::tan(deg * M_PI / 180); }
 
 static void build(const std::string &name, Scene &s)
@@ -598,6 +607,37 @@ static void build(const std::string &name, Scene &s)
             Vector3 p = HkRigidBody_GetCenterOfMassWorld(g);
             std::snprintf(b, sizeof b, "center at x %.3f y %.3f", p.X, p.Y);
             return std::string(b);
+        };
+    } else if (name == "flat_slide_small" || name == "flat_slide_large") {
+        // a grid resting on flat voxel ground, pushed to 10 m/s along x
+        bool large = name == "flat_slide_large";
+        s.add_voxels(origin, flat, bench_friction());
+        s.grid_friction = bench_friction();
+        double e = large ? L : S;
+        // BENCH_X0 moves the start (the voxel cell borders are at multiples of 8 m)
+        const char *x0 = std::getenv("BENCH_X0");
+        void *g = s.grid(v(x0 ? std::atof(x0) : -40, e * 0.5 + 0.005, 0), 3, 1, 3, e, 3 * 3 * (large ? 500 : 25));
+        s.drive = [g](double t) {
+            if (t < 0.3)
+                return;
+            static void *pushed = nullptr;
+            if (pushed != g) {
+                pushed = g;
+                HkRigidBody_SetLinearVelocity(g, v(10, 0, 0));
+            }
+        };
+    } else if (name == "grid_slide" || name == "grid_slide_large") {
+        // a small (3x3x3) or large (3x1x3) grid on a static large grid floor, pushed to 10 m/s
+        s.grid_friction = bench_friction();
+        s.grid(v(0, -1.25, 0), 16, 1, 4, L, 0, true);
+        bool large = name == "grid_slide_large";
+        void *g = large ? s.grid(v(-15, 1.25 + 0.005, 0), 3, 1, 3, L, 3 * 3 * 500) : s.grid(v(-15, 0.75 + 0.005, 0), 3, 3, 3, S, 3 * 3 * 3 * 25);
+        s.drive = [g](double t) {
+            static void *pushed = nullptr;
+            if (t >= 0.3 && pushed != g) {
+                pushed = g;
+                HkRigidBody_SetLinearVelocity(g, v(10, 0, 0));
+            }
         };
     } else if (name == "voxel_slide") {
         s.add_voxels(origin, [](double x, double z) { return 0.4 * std::sin(x * 0.4) * std::cos(z * 0.3); });

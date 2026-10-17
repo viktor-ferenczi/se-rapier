@@ -23,6 +23,16 @@ Setting `HAVOK_SHIM_DEBUG` (to any value) logs body creation and motion type cha
 stderr. `HAVOK_SHIM_TRACE=<n>` logs the first n calls of each traced export (velocity,
 force, impulse, mass and gravity setters) with their arguments.
 
+## Engine parameters
+
+Environment variables until the plugin has settings (step 10):
+
+| Variable | Default | What it does |
+|---|---|---|
+| `HAVOK_SHIM_STATIC_FRICTION` | 1.1 | Friction factor at rest between non-voxel bodies (Havok's grids hold on a 28 degree grid ramp) |
+| `HAVOK_SHIM_KINETIC_FRICTION` | 1.0 | Friction factor while sliding between non-voxel bodies |
+| `HAVOK_SHIM_VOXEL_SPEED_FRICTION` | 0.35 | On voxels, sliding friction grows by this per m/s of speed (at most 3 times): Havok's terrain brakes fast grids |
+
 ## Build and release
 
 `.github/workflows/havok-shim.yml` builds `libHavok.so` and a Windows `libHavok.dll`

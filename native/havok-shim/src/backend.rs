@@ -224,10 +224,105 @@ fn point_id(c1: ColliderHandle, c2: ColliderHandle, m: &ContactManifold, i: usiz
 /// Contact points closer than this count as touching in the contact events
 const TOUCHING: f64 = 0.01;
 
+/// The box a subshape of a collider is, with its world rotation
+fn box_rotation(c: &Collider, sub: u32, sub_pose: Option<&Pose>) -> Option<Q> {
+    let shape = c.shape();
+    let child = match shape.as_compound() {
+        Some(comp) => &*comp.shapes().get(sub as usize)?.1,
+        None => shape,
+    };
+    (child.as_round_cuboid().is_some() || child.as_cuboid().is_some())
+        .then(|| sub_pose.prepend_to(c.position()).rotation)
+}
+
+/// Grid blocks are rounded boxes (Havok's convex radius) that sit flush, so between two
+/// neighbors there is a groove whose rounded edges tilt the contact normal: a grid
+/// sliding over another catches there and hops (Havok's grid shape slides flat). A
+/// box-box manifold whose normal is within `SEAM_COS` of a box face normal the pair
+/// touched along at the last step gets that face normal.
+fn seam_normal(
+    c1: &Collider,
+    c2: &Collider,
+    m: &ContactManifold,
+    n: V3,
+    last: Option<V3>,
+) -> (Option<V3>, Option<V3>) {
+    let (Some(r1), Some(r2)) = (
+        box_rotation(c1, m.subshape1, m.subshape_pos1()),
+        box_rotation(c2, m.subshape2, m.subshape_pos2()),
+    ) else {
+        return (None, None);
+    };
+    // This manifold touches a face itself: it is the pair's face normal now
+    let on_face = [r1, r2]
+        .iter()
+        .flat_map(|r| [V3::X, V3::Y, V3::Z].map(|a| *r * a))
+        .find(|a| n.dot(*a).abs() > FACE_COS)
+        .map(|a| a * n.dot(a).signum());
+    if on_face.is_some() {
+        return (None, on_face);
+    }
+    (last.filter(|f| n.dot(*f) > SEAM_COS), None)
+}
+
+/// A normal this close to a box axis is a face contact
+const FACE_COS: f64 = 0.999;
+/// A tilted normal within 60 degrees of the pair's face normal is snapped to it
+const SEAM_COS: f64 = 0.5;
+
+/// Tangential speed at a contact above which it counts as sliding (kinetic friction)
+const SLIP_SPEED: f64 = 0.05;
+
+fn env_param(name: &str, default: f64) -> f64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
+}
+
+/// Kinetic over static friction between non-voxel bodies, HAVOK_SHIM_KINETIC_FRICTION
+/// (a step 10 engine parameter). The in-game grid_slide (a small grid pushed along a
+/// static grid) stops where Havok's does with 1.
+fn kinetic_friction() -> f64 {
+    static K: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *K.get_or_init(|| env_param("HAVOK_SHIM_KINETIC_FRICTION", 1.0))
+}
+
+/// Extra friction per m/s of sliding speed on voxels, HAVOK_SHIM_VOXEL_SPEED_FRICTION
+/// (step 10). Havok's grids sliding over terrain from 10 m/s stop after 5 to 9 m where
+/// the friction coefficient says 11 to 15 (the in-game slide_small and slide_large on
+/// six spots), while a slow slide down a slope keeps Coulomb friction: the bumps of the
+/// terrain brake a fast grid. The factor is 1 + this times the speed, at most
+/// `VOXEL_FRICTION_MAX`.
+fn voxel_speed_friction() -> f64 {
+    static K: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *K.get_or_init(|| env_param("HAVOK_SHIM_VOXEL_SPEED_FRICTION", 0.35))
+}
+
+const VOXEL_FRICTION_MAX: f64 = 3.0;
+
+/// Static friction factor between non-voxel bodies, HAVOK_SHIM_STATIC_FRICTION (step
+/// 10): Havok's grids hold on a static grid ramp of 28 degrees and slide at 30 (the
+/// in-game ramp scenes), where the coefficient alone (0.5) gives 26.6 degrees.
+fn static_friction() -> f64 {
+    static K: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *K.get_or_init(|| env_param("HAVOK_SHIM_STATIC_FRICTION", 1.1))
+}
+
+fn kinetic_factor(voxel: bool, speed: f64) -> f64 {
+    if voxel {
+        (1.0 + voxel_speed_friction() * speed).min(VOXEL_FRICTION_MAX)
+    } else {
+        kinetic_friction()
+    }
+}
+
 /// Runs the ABI layer's contact hook from Rapier's narrow phase.
 struct Hooks<'a> {
     hook: &'a dyn ContactHook,
     info: &'a HashMap<ColliderHandle, ColliderInfo>,
+    /// The face normal each box-box collider pair touched along most recently
+    faces: std::cell::RefCell<&'a mut HashMap<(ColliderHandle, ColliderHandle), V3>>,
 }
 
 // Rapier wants hooks to be Sync; the step runs on one thread.
@@ -254,6 +349,15 @@ impl PhysicsHooks for Hooks<'_> {
         let Some(m) = ctx.rigid_mut() else {
             return;
         };
+        let pair = (collider1, collider2);
+        let last = self.faces.borrow().get(&pair).copied();
+        let (snap, face) = seam_normal(c1, c2, m.manifold, *m.normal, last);
+        if let Some(n) = snap {
+            *m.normal = n;
+        }
+        if let Some(f) = face {
+            self.faces.borrow_mut().insert(pair, f);
+        }
         let normal = -*m.normal;
         let manifold = m.manifold;
         let points: Vec<HookPoint> = m
@@ -280,7 +384,23 @@ impl PhysicsHooks for Hooks<'_> {
             points: &points,
         };
         self.hook.manifold(&view, &mut mat);
-        *m.friction = mat.friction;
+        // Static friction at rest, Havok's kinetic friction while sliding
+        let slip = m
+            .solver_contacts
+            .iter()
+            .map(|c| {
+                let rel = v(rb1, c.anchor1) - v(rb2, c.anchor2);
+                (rel - normal * rel.dot(normal)).length()
+            })
+            .fold(0.0, f64::max);
+        let voxel = c1.shape().as_trimesh().is_some() || c2.shape().as_trimesh().is_some();
+        *m.friction = if slip > SLIP_SPEED {
+            mat.friction * kinetic_factor(voxel, slip)
+        } else if voxel {
+            mat.friction
+        } else {
+            mat.friction * static_friction()
+        };
         *m.restitution = mat.restitution;
         if !mat.enabled {
             m.solver_contacts.clear();
@@ -324,6 +444,7 @@ pub struct RapierBackend {
     joints: HashMap<u64, ImpulseJointHandle>,
     parts: HashMap<u64, ColliderHandle>,
     colliders: HashMap<ColliderHandle, ColliderInfo>,
+    faces: HashMap<(ColliderHandle, ColliderHandle), V3>,
     next: u64,
 }
 
@@ -340,6 +461,7 @@ impl RapierBackend {
             joints: HashMap::new(),
             parts: HashMap::new(),
             colliders: HashMap::new(),
+            faces: HashMap::new(),
             next: 1,
         }
     }
@@ -585,6 +707,7 @@ impl Backend for RapierBackend {
         let hooks = Hooks {
             hook,
             info: &self.colliders,
+            faces: std::cell::RefCell::new(&mut self.faces),
         };
         self.w.step_with_events(&hooks, &());
         for (_, b) in self.w.bodies.iter_mut() {
