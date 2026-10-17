@@ -12,6 +12,19 @@ crate-type = ["cdylib"]
 [dependencies]
 rapier3d-f64 = "=0.36.1"
 
+# Shipped builds: full optimization, no debug info. The CPU baseline (x86-64-v2) is in
+# .cargo/config.toml so local builds match the released ones.
 [profile.release]
-debug = 1
+opt-level = 3
+lto = "fat"
+codegen-units = 1
 panic = "abort"
+debug = false
+strip = "symbols"
+
+# Release code with debug info, for profilers and backtraces:
+# cargo build --profile profiling
+[profile.profiling]
+inherits = "release"
+debug = 1
+strip = "none"

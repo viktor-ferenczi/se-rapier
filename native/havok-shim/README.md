@@ -10,7 +10,29 @@ LinuxCompat `Bin` folder.
 ```bash
 python3 gen_stubs.py <linux-native-wrappers>/src/Havok.cpp   # after adding or removing exports
 cargo build --release                                       # target/release/libHavok.so
+cargo build --profile profiling                             # same code with debug info
+python3 check_exports.py target/release/libHavok.so          # exports match src/
 ```
+
+The release profile uses fat LTO, one codegen unit and no debug info, and
+`.cargo/config.toml` sets the CPU baseline to `x86-64-v2` (SSE4.2), so local builds
+match the released ones.
+
+## Build and release
+
+`.github/workflows/havok-shim.yml` builds `libHavok.so` and a Windows `libHavok.dll`
+(cross-built with MinGW-w64, `x86_64-pc-windows-gnu`) on one Ubuntu runner, checks
+their exports with `check_exports.py` and packs both into `havok-shim-<version>.zip`.
+The game's `DllImport("Havok.dll")` needs the Windows library renamed to `Havok.dll`.
+
+The version is the resolved `rapier3d-f64` version from `Cargo.lock` plus a build
+number: `0.36.1.1`, `0.36.1.2`, ... Each push to `main` publishes the next one as a
+release; the number is one more than the highest `v0.36.1.N` tag and starts again at 1
+when Rapier changes. A pull request that is ready for review gets a draft release
+`v<next>-pr.<number>`, replaced on every push and deleted when the pull request closes
+or goes back to draft. Draft pull requests only build. A manual run is a dry run that
+uploads the ZIP as a workflow artifact for 3 days. `HavokShimVersion()` returns the
+version string (`<crate version>-dev` for local builds).
 
 ## Layout
 
