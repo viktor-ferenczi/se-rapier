@@ -1,0 +1,354 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using Sandbox.Engine.Voxels;
+using Sandbox.Game.Entities;
+using Sandbox.Game.Entities.Planet;
+using Sandbox.Game.World;
+using Sandbox.ModAPI;
+using VRage;
+using VRage.Game;
+using VRage.Game.Entity;
+using VRage.ObjectBuilders;
+using VRage.Plugins;
+using VRage.Utils;
+using VRageMath;
+
+namespace RapierProbe;
+
+// Test-only plugin for SE1-0292: runs physics scenarios once a world is loaded and logs
+// what happens, so the same world can be compared between the game's Havok and havok-shim.
+//
+// RAPIER_PROBE_SCENARIOS  comma separated scenario names (see Scenarios below)
+// RAPIER_PROBE_OUT        folder for probe.tsv and probe.log
+//
+// Every scenario gets its own spot on the planet surface, 80 m apart along a line that
+// starts 100 m from the world's biggest static grid, so runs with either engine use the
+// same terrain. Rows of probe.tsv: scenario, time, height of the grid center above the
+// terrain (or above the asteroid center), speed, angular speed, distance moved along the
+// surface.
+public class Plugin : IPlugin
+{
+    private static string outDir;
+    private static readonly Queue<string> Pending = new();
+    private static Scenario current;
+    private static int spot;
+    private static double readyAt = -1;
+    private static bool done;
+
+    public void Init(object gameInstance)
+    {
+        outDir = Environment.GetEnvironmentVariable("RAPIER_PROBE_OUT") ?? MyFileSystemPath();
+        Directory.CreateDirectory(outDir);
+        foreach (
+            var s in (Environment.GetEnvironmentVariable("RAPIER_PROBE_SCENARIOS") ?? "").Split(',')
+        )
+            if (s.Trim().Length > 0)
+                Pending.Enqueue(s.Trim());
+        Log($"loaded, scenarios: {string.Join(",", Pending)}");
+    }
+
+    private static string MyFileSystemPath() => VRage.FileSystem.MyFileSystem.UserDataPath;
+
+    public static void Log(string message)
+    {
+        File.AppendAllText(
+            Path.Combine(outDir, "probe.log"),
+            $"{DateTime.Now:HH:mm:ss.fff} {message}\n"
+        );
+        MyLog.Default.WriteLine("RapierProbe: " + message);
+    }
+
+    public static void Row(string row) =>
+        File.AppendAllText(Path.Combine(outDir, "probe.tsv"), row + "\n");
+
+    public static double Now => MySession.Static.ElapsedGameTime.TotalSeconds;
+
+    public void Update()
+    {
+        if (done || MySession.Static == null || !MySession.Static.Ready)
+            return;
+        try
+        {
+            if (readyAt < 0)
+            {
+                readyAt = Now;
+                Log("session ready");
+                Row("scenario\tt_s\theight_m\tspeed_mps\tangular_rps\tmoved_m");
+                Log($"planet {MyPlanets.GetPlanets().OrderBy(pl => pl.EntityId).Count()} known");
+            }
+            if (Now - readyAt < 10) // let the planet and the station settle
+                return;
+            if (current == null)
+            {
+                if (Pending.Count == 0)
+                {
+                    Log("DONE");
+                    done = true;
+                    return;
+                }
+                var name = Pending.Dequeue();
+                current = Scenarios.Create(name);
+                if (current == null)
+                {
+                    Log($"unknown scenario {name}");
+                    return;
+                }
+                current.Name = name;
+                current.Begin(spot++);
+                Log($"start {name}");
+            }
+            if (!current.Tick())
+            {
+                Log($"end {current.Name}: {current.Summary()}");
+                current.Cleanup();
+                current = null;
+            }
+        }
+        catch (Exception e)
+        {
+            Log("ERROR " + e);
+            current = null;
+        }
+    }
+
+    public void Dispose() { }
+}
+
+public abstract class Scenario
+{
+    public string Name;
+    protected MyPlanet Planet;
+    protected Vector3D Surface,
+        Up,
+        Tangent;
+    protected double Start;
+    protected readonly List<MyCubeGrid> Grids = new();
+    protected virtual double Duration => 15;
+    private double nextRow;
+    private Vector3D startPos;
+    private double lastHeight,
+        lastSpeed;
+
+    public void Begin(int index)
+    {
+        var station = MyEntities
+            .GetEntities()
+            .OfType<MyCubeGrid>()
+            .Where(g => g.IsStatic)
+            .OrderByDescending(g => g.BlocksCount)
+            .FirstOrDefault();
+        var reference =
+            station?.PositionComp.GetPosition()
+            ?? MySession.Static.LocalCharacter.PositionComp.GetPosition();
+        // The planet the station stands on; GetPlanets' order depends on the parallel world load
+        Planet = MyPlanets
+            .GetPlanets()
+            .OrderBy(pl =>
+                Vector3D.Distance(pl.PositionComp.GetPosition(), reference) - pl.AverageRadius
+            )
+            .First();
+        var center = Planet.PositionComp.GetPosition();
+        var up = Vector3D.Normalize(reference - center);
+        var tangent = Vector3D.Normalize(
+            Vector3D.Cross(up, Vector3D.CalculatePerpendicularVector(up))
+        );
+        var p = reference + tangent * (100 + 80 * index);
+        Surface = Planet.GetClosestSurfacePointGlobal(ref p);
+        Up = Vector3D.Normalize(Surface - center);
+        Tangent = Vector3D.Normalize(Vector3D.Reject(tangent, Up));
+        Start = Plugin.Now;
+        Setup();
+        Plugin.Log(
+            $"{Name}: planet {Planet.StorageName} at {Surface}, gravity {Grids[0].Physics?.Gravity.Length() ?? 0:F2}"
+        );
+        startPos = Grids[0].Physics?.CenterOfMassWorld ?? Grids[0].PositionComp.GetPosition();
+    }
+
+    protected abstract void Setup();
+
+    /// Height of a grid's center of mass above the reference
+    protected virtual double Height(MyCubeGrid g)
+    {
+        var c = g.Physics.CenterOfMassWorld;
+        var s = Planet.GetClosestSurfacePointGlobal(ref c);
+        return Vector3D.Dot(c - s, Vector3D.Normalize(c - Planet.PositionComp.GetPosition()));
+    }
+
+    protected virtual void Step(double t) { }
+
+    public bool Tick()
+    {
+        var t = Plugin.Now - Start;
+        Step(t);
+        var g = Grids[0];
+        if (g.Physics != null && t >= nextRow)
+        {
+            nextRow += 0.1;
+            lastHeight = Height(g);
+            lastSpeed = g.Physics.LinearVelocity.Length();
+            var moved = Vector3D.Reject(g.Physics.CenterOfMassWorld - startPos, Up).Length();
+            Plugin.Row(
+                $"{Name}\t{t:F2}\t{lastHeight:F3}\t{lastSpeed:F3}\t{g.Physics.AngularVelocity.Length():F3}\t{moved:F3}"
+            );
+        }
+        return t < Duration;
+    }
+
+    public string Summary() => $"height {lastHeight:F3} speed {lastSpeed:F3}";
+
+    public virtual void Cleanup()
+    {
+        foreach (var g in Grids)
+            g.Close();
+    }
+
+    /// A grid of light armor cubes, nx * ny * nz blocks, with its center at `center`
+    protected MyCubeGrid Grid(
+        MyCubeSize size,
+        int nx,
+        int ny,
+        int nz,
+        Vector3D center,
+        Vector3 velocity = default
+    )
+    {
+        var edge = size == MyCubeSize.Large ? 2.5 : 0.5;
+        var subtype = size == MyCubeSize.Large ? "LargeBlockArmorBlock" : "SmallBlockArmorBlock";
+        var ob = new MyObjectBuilder_CubeGrid
+        {
+            GridSizeEnum = size,
+            IsStatic = false,
+            PersistentFlags =
+                MyPersistentEntityFlags2.InScene | MyPersistentEntityFlags2.CastShadows,
+            DisplayName = "Probe" + Name,
+        };
+        for (var x = 0; x < nx; x++)
+        for (var y = 0; y < ny; y++)
+        for (var z = 0; z < nz; z++)
+            ob.CubeBlocks.Add(
+                new MyObjectBuilder_CubeBlock
+                {
+                    SubtypeName = subtype,
+                    Min = new SerializableVector3I(x, y, z),
+                }
+            );
+        var forward = Vector3D.Cross(Tangent, Up);
+        var m = MatrixD.CreateWorld(Vector3D.Zero, forward, Up);
+        var offset = new Vector3D((nx - 1) * edge / 2, (ny - 1) * edge / 2, (nz - 1) * edge / 2);
+        var origin = center - Vector3D.TransformNormal(offset, m);
+        ob.PositionAndOrientation = new MyPositionAndOrientation(origin, forward, Up);
+        ob.LinearVelocity = velocity;
+        MyAPIGateway.Entities.RemapObjectBuilder(ob);
+        var grid = (MyCubeGrid)MyEntities.CreateFromObjectBuilderAndAdd(ob, false);
+        Grids.Add(grid);
+        return grid;
+    }
+}
+
+public static class Scenarios
+{
+    public static Scenario Create(string name) =>
+        name switch
+        {
+            "drop_small" => new Drop(MyCubeSize.Small, 3, 3, 3, 5),
+            "drop_large" => new Drop(MyCubeSize.Large, 3, 2, 3, 5),
+            "rest_small" => new Drop(MyCubeSize.Small, 3, 3, 3, 0.3),
+            "slide_large" => new Slide(),
+            "drill" => new Drill(),
+            "asteroid" => new Asteroid(),
+            _ => null,
+        };
+
+    private class Drop : Scenario
+    {
+        private readonly MyCubeSize size;
+        private readonly int nx,
+            ny,
+            nz;
+        private readonly double drop;
+
+        public Drop(MyCubeSize size, int nx, int ny, int nz, double drop)
+        {
+            (this.size, this.nx, this.ny, this.nz, this.drop) = (size, nx, ny, nz, drop);
+        }
+
+        protected override void Setup()
+        {
+            var half = ny * (size == MyCubeSize.Large ? 2.5 : 0.5) / 2;
+            Grid(size, nx, ny, nz, Surface + Up * (half + drop + 1));
+        }
+    }
+
+    // A large grid pushed along the surface at 10 m/s
+    private class Slide : Scenario
+    {
+        protected override void Setup() =>
+            Grid(MyCubeSize.Large, 3, 1, 5, Surface + Up * 2.5, (Vector3)(Tangent * 10));
+    }
+
+    // A small grid resting on the ground; a 3 m sphere of terrain under it is cut away
+    // after 4 s, so the voxel cells under it are invalidated and rebuilt.
+    private class Drill : Scenario
+    {
+        private bool cut;
+        private Vector3D reference;
+
+        protected override void Setup()
+        {
+            reference = Surface;
+            Grid(MyCubeSize.Small, 3, 3, 3, Surface + Up * 2);
+        }
+
+        protected override double Height(MyCubeGrid g) =>
+            Vector3D.Dot(g.Physics.CenterOfMassWorld - reference, Up);
+
+        protected override void Step(double t)
+        {
+            // A body at rest sleeps, and a voxel change doesn't wake it; wake it so the
+            // test sees the rebuilt cells
+            if (cut && t > 4.5 && t < 4.6)
+                Grids[0].Physics.RigidBody.Activate();
+            if (cut || t < 4)
+                return;
+            cut = true;
+            var sphere = MyAPIGateway.Session.VoxelMaps.GetSphereVoxelHand();
+            sphere.Center = reference;
+            sphere.Radius = 3;
+            MyAPIGateway.Session.VoxelMaps.CutOutShape(Planet, sphere);
+            Plugin.Log("drill: cut");
+        }
+    }
+
+    // A small grid dropped onto an asteroid floating 300 m above the terrain
+    private class Asteroid : Scenario
+    {
+        private MyVoxelMap rock;
+        private Vector3D rockCenter;
+        protected override double Duration => 25;
+
+        protected override void Setup()
+        {
+            var storage = MyStorageBase.LoadFromFile(
+                MyWorldGenerator.GetVoxelPrefabPath("Asteroid128-001")
+            );
+            rockCenter = Surface + Up * 300;
+            rock = MyWorldGenerator.AddVoxelMap(
+                "RapierProbeAsteroid",
+                storage,
+                rockCenter - (Vector3D)(storage.Size * 0.5f)
+            );
+            Grid(MyCubeSize.Small, 3, 3, 3, rockCenter + Up * 80);
+        }
+
+        protected override double Height(MyCubeGrid g) =>
+            Vector3D.Dot(g.Physics.CenterOfMassWorld - rockCenter, Up);
+
+        public override void Cleanup()
+        {
+            base.Cleanup();
+            rock?.Close();
+        }
+    }
+}
