@@ -670,7 +670,7 @@ pub extern "C" fn HkWorld_AddEntity(w: *mut c_void, e: *mut c_void) {
     }
     b.world = w as *mut World;
     b.mem.world = w as *mut World;
-    b.mem.island = if b.motion() == Motion::Dynamic {
+    b.mem.island = if matches!(b.motion(), Motion::Dynamic | Motion::Character) {
         &ACTIVE
     } else {
         &INACTIVE
@@ -1232,7 +1232,7 @@ pub extern "C" fn HkRigidBody_UpdateMotionType(e: *mut c_void, t: i32) {
     rebuild(e, |b| {
         b.motion_type = t as u8;
         if !b.world.is_null() {
-            b.mem.island = if b.motion() == Motion::Dynamic {
+            b.mem.island = if matches!(b.motion(), Motion::Dynamic | Motion::Character) {
                 &ACTIVE
             } else {
                 &INACTIVE

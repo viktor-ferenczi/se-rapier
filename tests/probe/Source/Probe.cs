@@ -48,6 +48,8 @@ public class Plugin : IPlugin
         )
             if (s.Trim().Length > 0)
                 Pending.Enqueue(s.Trim());
+        // RAPIER_PROBE_FIRST_SPOT: start at another spot along the line (80 m apart)
+        int.TryParse(Environment.GetEnvironmentVariable("RAPIER_PROBE_FIRST_SPOT"), out spot);
         new Harmony("rapier-probe").PatchAll(typeof(Plugin).Assembly);
         Log($"loaded, scenarios: {string.Join(",", Pending)}");
     }
