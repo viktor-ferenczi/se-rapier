@@ -14,9 +14,10 @@
 //!   characters), and collision removed for pairs that stopped touching.
 //!
 //! Havok clips a contact's impulse at the break-off limit, so a grid that breaks keeps
-//! moving into what it hit while the game deforms it. Rapier has no impulse limit; the
-//! break-off parts callback runs with the velocities from before the step visible to
-//! the game instead, so its damage code sees the impact speed.
+//! moving into what it hit while the game deforms it. Rapier has no impulse limit: a
+//! contact that would go over it is dropped for the step and the limit's impulse applied
+//! after it (`cap_impulse`). The break-off parts callback runs with the velocities from
+//! before the step visible to the game, so its damage code sees the impact speed.
 
 use crate::abi::*;
 use crate::backend::{ContactHook, ManifoldView, Material, PairContacts, V3};
@@ -26,6 +27,17 @@ use std::ffi::c_void;
 
 /// Points closer than this are touching (new contact events, the backend's lists)
 const TOUCHING: f64 = 0.01;
+
+/// Points a break-off parts callback gets at most, HAVOK_SHIM_BREAK_POINTS (step 10)
+fn break_reported() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("HAVOK_SHIM_BREAK_POINTS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1)
+    })
+}
 
 /// Steps a pair stays alive without touching before collision removed fires. Havok keeps
 /// contacts up to its collision tolerance (0.1 m), so a small bounce doesn't end them.
@@ -120,6 +132,13 @@ pub struct Pair {
     seen: u64,
     /// Created after the step: the hook still has to set the materials
     fresh: bool,
+    /// The break-off logic ran for this pair, and whether it said to break at once
+    logic_done: bool,
+    break_now: bool,
+    /// The step whose contact was dropped because it would break, with the impulse at
+    /// the limit to apply instead and where
+    capped_step: u64,
+    cap: (f64, V3),
 }
 
 #[derive(Default)]
@@ -232,6 +251,10 @@ fn new_pair(a: *mut Body, b: *mut Body, step: u64, mat: &Material) -> Box<Pair> 
         born: step,
         seen: step,
         fresh: false,
+        logic_done: false,
+        break_now: false,
+        capped_step: 0,
+        cap: (0.0, V3::ZERO),
     })
 }
 
@@ -391,9 +414,89 @@ impl ContactHook for Hook<'_> {
                 }
             }
         }
+        if !pair.logic_done && (ba.breakable.is_some() || bb.breakable.is_some()) {
+            pair.logic_done = true;
+            break_logic(pair);
+        }
+        cap_impulse(pair, m, step);
         mat.friction = pair.props.friction as f64;
         mat.restitution = pair.props.restitution as f64;
-        mat.enabled = pair.props.disabled == 0;
+        mat.enabled = pair.props.disabled == 0 && pair.capped_step != step;
+    }
+}
+
+/// Mass a body brings to a collision; fixed and keyframed bodies don't give way
+fn collision_mass(b: &Body) -> f64 {
+    if b.is_dynamic_or_character() {
+        b.mass
+    } else {
+        f64::INFINITY
+    }
+}
+
+/// Havok clips a contact's impulse at the break-off limit: the grid keeps moving into
+/// what it hit while the game deforms it. Rapier can't clip, so when the impulse this
+/// step's contact would need (stopping the approach, with restitution, spread over the
+/// touching points as in `PairContacts::impulse`) goes over the limit, the pair's
+/// contacts are dropped for the step and the limit's worth of impulse is applied after
+/// it instead (`take_caps`). HAVOK_SHIM_BREAK_CAP=0 turns it off.
+fn cap_impulse(pair: &mut Pair, m: &ManifoldView, step: u64) {
+    if !break_cap() || pair.capped_step == step || !pair.props.max_impulse.is_finite() {
+        return;
+    }
+    let approach = m.points.iter().map(|p| -p.sep_vel).fold(0.0, f64::max);
+    if approach <= 0.0 {
+        return;
+    }
+    let (a, b) = unsafe { (&*pair.a, &*pair.b) };
+    let m_eff = 1.0 / (1.0 / collision_mass(a) + 1.0 / collision_mass(b));
+    if !m_eff.is_finite() || m_eff <= 0.0 {
+        return;
+    }
+    // Spread over as many points as a pair's solver impulse usually is
+    // (`PairContacts::impulse`): a grid hitting the ground touches with more than that
+    let n = crate::backend::BREAK_POINTS;
+    let per_point = (1.0 + pair.props.restitution as f64) * approach * m_eff / n as f64;
+    if per_point <= pair.props.max_impulse as f64 && !pair.break_now {
+        return;
+    }
+    let at = m.points.iter().map(|p| p.pos).sum::<V3>() / m.points.len().max(1) as f64;
+    pair.capped_step = step;
+    pair.cap = (pair.props.max_impulse as f64 * n as f64, at);
+    pair.impulse = per_point;
+}
+
+fn break_cap() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("HAVOK_SHIM_BREAK_CAP").map_or(true, |v| v != "0"))
+}
+
+/// The break-off util's logic callback for a new pair: the limit, or no breaking
+fn break_logic(pair: &mut Pair) {
+    let util = UTIL.load(std::sync::atomic::Ordering::Relaxed);
+    let Some(logic) = (unsafe { util.as_ref() }).and_then(|u| u.logic) else {
+        return;
+    };
+    for side in 0..2 {
+        let (me, other) = if side == 0 {
+            (pair.a, pair.b)
+        } else {
+            (pair.b, pair.a)
+        };
+        let Some(limit) = (unsafe { (*me).breakable }) else {
+            continue;
+        };
+        let mut max = limit;
+        match logic(
+            me as *mut c_void,
+            other as *mut c_void,
+            pair.keys[side],
+            &mut max,
+        ) {
+            USE_LIMIT => pair.props.max_impulse = pair.props.max_impulse.min(max),
+            BREAK_OFF => pair.break_now = true,
+            _ => pair.props.max_impulse = f32::INFINITY,
+        }
     }
 }
 
@@ -436,8 +539,10 @@ impl Contacts {
                 [pc.key_a, pc.key_b]
             };
             pair.points = pc.points;
-            pair.impulse = pc.impulse;
-            pair.props.impulse_applied = pc.impulse as f32;
+            if pair.capped_step != step {
+                pair.impulse = pc.impulse;
+            }
+            pair.props.impulse_applied = pair.impulse as f32;
             pair.props.used = 1;
         }
         let mut jobs = Jobs {
@@ -460,9 +565,11 @@ impl Contacts {
             }
             if p.born == step {
                 jobs.added.push(ptr);
-                if unsafe { (*p.a).breakable.is_some() || (*p.b).breakable.is_some() } {
-                    jobs.logic.push(ptr);
-                }
+            }
+            if !p.logic_done && unsafe { (*p.a).breakable.is_some() || (*p.b).breakable.is_some() }
+            {
+                p.logic_done = true;
+                jobs.logic.push(ptr);
             }
             if p.props.max_impulse.is_finite() || p.born == step {
                 jobs.parts.push(ptr);
@@ -470,6 +577,16 @@ impl Contacts {
             jobs.points.push(ptr);
         }
         jobs
+    }
+
+    /// The impulses of the pairs whose contact was dropped at the break-off limit this
+    /// step: (body A, body B, impulse on A along the normal, where). Caller holds BIG.
+    pub fn take_caps(&self) -> Vec<(*mut Body, *mut Body, V3, V3)> {
+        self.pairs
+            .values()
+            .filter(|p| p.capped_step == self.step)
+            .map(|p| (p.a, p.b, p.normal * p.cap.0, p.cap.1))
+            .collect()
     }
 
     /// Drops the pairs that stopped touching. Caller holds BIG.
@@ -490,33 +607,8 @@ impl Jobs {
             return;
         }
         let util = unsafe { &*util };
-        let mut break_now = vec![];
         for &p in &self.logic {
-            let pair = unsafe { &mut *p };
-            let Some(logic) = util.logic else {
-                break;
-            };
-            for side in 0..2 {
-                let (me, other) = if side == 0 {
-                    (pair.a, pair.b)
-                } else {
-                    (pair.b, pair.a)
-                };
-                let Some(limit) = (unsafe { (*me).breakable }) else {
-                    continue;
-                };
-                let mut max = limit;
-                match logic(
-                    me as *mut c_void,
-                    other as *mut c_void,
-                    pair.keys[side],
-                    &mut max,
-                ) {
-                    USE_LIMIT => pair.props.max_impulse = pair.props.max_impulse.min(max),
-                    BREAK_OFF => break_now.push(p),
-                    _ => pair.props.max_impulse = f32::INFINITY,
-                }
-            }
+            break_logic(unsafe { &mut *p });
         }
         let Some(parts) = util.parts else {
             return;
@@ -524,9 +616,10 @@ impl Jobs {
         for &p in &self.parts {
             let pair = unsafe { &mut *p };
             let over = pair.impulse > pair.props.max_impulse as f64;
-            if !over && !break_now.contains(&p) {
+            if !over && !pair.break_now {
                 continue;
             }
+            pair.break_now = false;
             for side in 0..2 {
                 let (me, other) = if side == 0 {
                     (pair.a, pair.b)
@@ -536,8 +629,12 @@ impl Jobs {
                 if unsafe { (*me).breakable.is_none() } {
                     continue;
                 }
-                let mut points: Vec<Point> = pair
-                    .points
+                // Havok reports the points over the limit, a few at the impact; the game
+                // deforms the grid at each, so the deepest few stand in for them
+                let mut deepest = pair.points.clone();
+                deepest.sort_by(|a, b| a.1.total_cmp(&b.1));
+                deepest.truncate(break_reported());
+                let mut points: Vec<Point> = deepest
                     .iter()
                     .map(|&(pos, dist, _)| Point::new(pos, pair.normal, dist))
                     .collect();

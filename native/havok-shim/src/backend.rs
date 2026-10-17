@@ -221,6 +221,9 @@ fn point_id(c1: ColliderHandle, c2: ColliderHandle, m: &ContactManifold, i: usiz
         ^ f2 as u64
 }
 
+/// The most touching points a pair's impulse is spread over for the break-off limit
+pub const BREAK_POINTS: usize = 8;
+
 /// Contact points closer than this count as touching in the contact events
 const TOUCHING: f64 = 0.01;
 
@@ -777,7 +780,7 @@ impl Backend for RapierBackend {
             // Havok's break-off limit (2 m/s times the grid's mass per point) triggers in
             // the in-game drops where the real Havok's does (tests/probe crash_large, and
             // not drop_large, slide_large, crash_small, throw_small).
-            e.pc.impulse = e.total / e.pc.points.len().clamp(1, 8) as f64;
+            e.pc.impulse = e.total / e.pc.points.len().clamp(1, BREAK_POINTS) as f64;
             // A pair whose contacts the game disabled has no solver contacts but stays
             // touching
             out.push(e.pc);

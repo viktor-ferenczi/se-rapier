@@ -32,6 +32,8 @@ Environment variables until the plugin has settings (step 10):
 | `HAVOK_SHIM_STATIC_FRICTION` | 1.1 | Friction factor at rest between non-voxel bodies (Havok's grids hold on a 28 degree grid ramp) |
 | `HAVOK_SHIM_KINETIC_FRICTION` | 1.0 | Friction factor while sliding between non-voxel bodies |
 | `HAVOK_SHIM_VOXEL_SPEED_FRICTION` | 0.35 | On voxels, sliding friction grows by this per m/s of speed (at most 3 times): Havok's terrain brakes fast grids |
+| `HAVOK_SHIM_BREAK_CAP` | 1 | 0 turns off the impulse cap at the break-off limit (a contact that would break is dropped for the step and the limit's impulse applied instead, as Havok clips it) |
+| `HAVOK_SHIM_BREAK_POINTS` | 1 | Contact points a break-off parts callback reports, the deepest first; the game deforms the grid at each |
 
 ## Build and release
 

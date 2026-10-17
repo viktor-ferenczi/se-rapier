@@ -179,6 +179,10 @@ impl Body {
         }
     }
 
+    pub fn is_dynamic_or_character(&self) -> bool {
+        matches!(self.motion(), Motion::Dynamic | Motion::Character)
+    }
+
     pub fn is_fixed(&self) -> bool {
         self.motion_type == MT_FIXED
     }
@@ -752,6 +756,15 @@ pub extern "C" fn HkWorld_InitMtStep(w: *mut c_void, _queue: *mut c_void, dt: f3
             &mut touching,
         );
         let jobs = wd.contacts.collect(touching);
+        // The limit's worth of impulse for the contacts dropped at the break-off limit
+        for (a, b, imp, at) in wd.contacts.take_caps() {
+            for (body, imp) in [(a, imp), (b, -imp)] {
+                let body = unsafe { &*body };
+                if let (Some(id), true) = (body.backend_id, body.is_dynamic_or_character()) {
+                    wd.backend.apply_impulse(id, imp, Some(at));
+                }
+            }
+        }
         for &p in &wd.bodies {
             let b = unsafe { &mut *p };
             if let Some(id) = b.backend_id {
