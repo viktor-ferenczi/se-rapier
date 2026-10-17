@@ -12,6 +12,10 @@
 //   voxel_slope15/30    small grid released on a 15 or 30 degree voxel slope
 //   voxel_slide         large grid pushed at 10 m/s over bumpy voxel ground
 //   voxel_invalidate    the cells under a resting grid invalidated and rebuilt
+//   contact_api         the contact and collision events of a box dropped on a floor
+//   character           the astronaut's HkCharacterRigidBody (MyCharacterProxy's settings)
+//                       on a floor, driven like MyCharacter.UpdateMovement: stand, walk,
+//                       jump, strafe, walk off the edge; prints state and motion per step
 // Voxel ground is an HkUniformGridShape of 8 m cells (MyVoxelPhysicsBody's arguments) whose
 // cells are BvCompressedMesh tiles of a height field, delivered lazily through the blocking
 // shape request handler, as the game does when its prefetch hasn't caught up.
@@ -465,6 +469,88 @@ static void contact_api(void *queue, void *pool)
     std::printf("after lift-off: added %d removed %d\n", g_added, g_removed);
 }
 
+// ---- character (scene character)
+
+// MyCharacterProxy.CreateCharacterShape for the astronaut (CharacterCollisionWidth 1,
+// height 1.8, head 0.4 at 0.25): a capsule and a sphere for the head in a list
+static void *character_shape()
+{
+    const float height = 0.8f, width = 1.0f, head_height = 0.8f + 0.25f, head = 0.4f, up_offset = -1.5f * 0.05f;
+    void *capsule = HkCapsuleShape_Create(v(0, height / 2, 0), v(0, -(height - up_offset) / 2, 0), width / 2);
+    void *sphere = HkSphereShape_Create(head);
+    void *children[2] = {capsule, HkConvexTranslateShape_CreateWithChild(sphere, v(0, head_height / 2, 0), 1)};
+    return HkListShape_Create(children, 2, 1);
+}
+
+struct CharInput {
+    float pos_x = 0, pos_y = 0, speed = 0;
+    bool jump = false;
+};
+
+static void character(void *queue, void *pool)
+{
+    Scene s;
+    WorldCInfo ci = game_world_cinfo(v(0, 0, 0)); // SE worlds have no gravity of their own
+    s.world = HkWorld_CreateCInfo(&ci, nullptr);
+    HkWorld_MarkForWrite(s.world);
+    HkWorld_RegisterWithJobQueue(s.world, queue);
+    s.grid(v(0, -1.25, 0), 8, 1, 8, L, 0, true); // floor: 20 x 20 m, top at y = 0
+    void *shape = character_shape();
+    void *ci2 = HkCharacterRigidBodyCinfo_Create();
+    HkCharacterRigidBodyCinfo_SetShape(ci2, shape);
+    HkCharacterRigidBodyCinfo_SetPosition(ci2, v(0, 1.0, 0));
+    HkCharacterRigidBodyCinfo_SetFriction(ci2, 0);
+    HkCharacterRigidBodyCinfo_SetMaxSlope(ci2, float(70 * M_PI / 180));
+    HkCharacterRigidBodyCinfo_SetUp(ci2, v(0, 1, 0));
+    HkCharacterRigidBodyCinfo_SetMass(ci2, 100);
+    HkCharacterRigidBodyCinfo_SetCollisionFilterInfo(ci2, 18);
+    HkCharacterRigidBodyCinfo_SetMaxLinearVelocity(ci2, 1e6f);
+    HkCharacterRigidBodyCinfo_SetMaxForce(ci2, 100000);
+    HkCharacterRigidBodyCinfo_SetAllowedPenetrationDepth(ci2, 0.1f);
+    const float max_speed = 110, jump_height = 0.8f;
+    void *ch = HkCharacterRigidBody_Create(ci2, max_speed);
+    HkCharacterRigidBody_SetWalkingState(ch, shape, jump_height, 1, max_speed);
+    void *body = HkCharacterRigidBody_GetCharacterRigidbody(ch);
+    Matrix inertia = HkRigidBody_GetInertiaTensor(body);
+    inertia.M[0] = inertia.M[5] = inertia.M[10] = 1000;
+    HkRigidBody_SetInertiaTensor(body, inertia);
+    HkWorld_AddEntity(s.world, body);
+    const Vector3 gravity = v(0, -9.81, 0), up = v(0, 1, 0), fwd = v(0, 0, -1), zero = v(0, 0, 0);
+    std::printf("step\tt\tinput\tstate\tsupported\tx\ty\tz\tvx\tvy\tvz\tnormal_y\n");
+    const double dt = 1.0 / 60;
+    for (int i = 0; i < 9 * 60; ++i) {
+        double t = i * dt;
+        CharInput in;
+        const char *what = "stand";
+        if (t >= 1 && t < 3) // walk forward (MyCharacter: PosY = moveIndicator.Z = -1)
+            in.pos_y = -1, in.speed = 3, what = "walk";
+        else if (t >= 3 && t < 3 + dt) // jump while walking
+            in.pos_y = -1, in.speed = 3, in.jump = true, what = "jump";
+        else if (t >= 3 && t < 4)
+            in.pos_y = -1, in.speed = 3, what = "walk";
+        else if (t >= 5 && t < 6) // strafe (PosX = -moveIndicator.X)
+            in.pos_x = -1, in.speed = 3, what = "strafe";
+        else if (t >= 6.5) // sprint forward off the floor edge
+            in.pos_y = -1, in.speed = 8, what = "run";
+        // MyCharacter: no support distance for the 0.55 s of a jump, then 0.1 m again
+        if (t >= 3 && t < 3.55)
+            HkCharacterRigidBody_SetSupportDistance(ch, 0);
+        else if (t >= 3.55 && t < 3.55 + dt)
+            HkCharacterRigidBody_SetSupportDistance(ch, 0.1f);
+        Vector3 ang{};
+        HkCharacterRigidBody_StepSimulation(ch, float(dt), in.jump, in.jump, false, in.pos_x, in.pos_y, in.speed, 0, up, fwd, zero, zero, gravity,
+                                            jump_height, &ang);
+        bool supported = HkCharacterRigidBody_IsSupported(ch);
+        HkCharacterRigidBody_UpdateVelocity(ch, float(dt), supported, ang, Quaternion{0, 0, 0, 1});
+        step(s, queue, pool, dt);
+        Vector3 p = HkCharacterRigidBody_GetPosition(ch), vel = HkCharacterRigidBody_GetLinearVelocity(ch);
+        Vector3 n = HkCharacterRigidBody_GetSupportNormal(ch);
+        if (std::getenv("CHAR_ALL") || i % 3 == 0 || in.jump)
+            std::printf("%d\t%.3f\t%s\t%d\t%d\t%.3f\t%.3f\t%.3f\t%.3f\t%.3f\t%.3f\t%.2f\n", i, t, what, HkCharacterRigidBody_GetState(ch), supported, p.X,
+                        p.Y, p.Z, vel.X, vel.Y, vel.Z, n.Y);
+    }
+}
+
 static double slope(double deg) { return std::tan(deg * M_PI / 180); }
 
 static void build(const std::string &name, Scene &s)
@@ -563,6 +649,10 @@ int main(int argc, char **argv)
         }
         if (name == "contact_api") {
             contact_api(queue, pool);
+            continue;
+        }
+        if (name == "character") {
+            character(queue, pool);
             continue;
         }
         Scene s;

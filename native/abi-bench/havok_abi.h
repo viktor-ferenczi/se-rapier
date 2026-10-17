@@ -127,6 +127,40 @@ void HkUniformGridShape_EnableExtendedCache(void *);
 int32_t HkShapeBatch_GetCount(int32_t);
 void HkShapeBatch_GetInfo(int32_t, int32_t, Vector3I *);
 void HkShapeBatch_SetResult(int32_t, int32_t, void *);
+// character (scene character)
+void *HkCapsuleShape_Create(Vector3, Vector3, float);
+void *HkSphereShape_Create(float);
+void *HkListShape_Create(void *, int32_t, int32_t);
+void *HkCharacterRigidBodyCinfo_Create();
+void HkCharacterRigidBodyCinfo_SetShape(void *, void *);
+void HkCharacterRigidBodyCinfo_SetPosition(void *, Vector3);
+void HkCharacterRigidBodyCinfo_SetMass(void *, float);
+void HkCharacterRigidBodyCinfo_SetFriction(void *, float);
+void HkCharacterRigidBodyCinfo_SetMaxSlope(void *, float);
+void HkCharacterRigidBodyCinfo_SetUp(void *, Vector3);
+void HkCharacterRigidBodyCinfo_SetCollisionFilterInfo(void *, int32_t);
+void HkCharacterRigidBodyCinfo_SetMaxLinearVelocity(void *, float);
+void HkCharacterRigidBodyCinfo_SetMaxForce(void *, float);
+void HkCharacterRigidBodyCinfo_SetAllowedPenetrationDepth(void *, float);
+void *HkCharacterRigidBody_Create(void *, float);
+void *HkCharacterRigidBody_GetCharacterRigidbody(void *);
+void HkCharacterRigidBody_SetWalkingState(void *, void *, float, float, float);
+int32_t HkCharacterRigidBody_GetState(void *);
+void HkCharacterRigidBody_StepSimulation(void *, float, bool, bool, bool, float, float, float, float, Vector3, Vector3, Vector3, Vector3, Vector3,
+                                         float, Vector3 *);
+void HkCharacterRigidBody_UpdateVelocity(void *, float, bool, Vector3, Quaternion);
+void HkCharacterRigidBody_UpdateSupport(void *, float);
+bool HkCharacterRigidBody_IsSupported(void *);
+Vector3 HkCharacterRigidBody_GetSupportNormal(void *);
+Vector3 HkCharacterRigidBody_GetGroundVelocity(void *);
+Vector3 HkCharacterRigidBody_GetPosition(void *);
+Vector3 HkCharacterRigidBody_GetLinearVelocity(void *);
+void HkCharacterRigidBody_SetLinearVelocity(void *, Vector3);
+Matrix HkCharacterRigidBody_GetRigidBodyTransform(void *);
+void HkCharacterRigidBody_SetRigidBodyTransform(void *, Matrix);
+void HkCharacterRigidBody_SetSupportDistance(void *, float);
+Matrix HkRigidBody_GetInertiaTensor(void *);
+void HkRigidBody_SetInertiaTensor(void *, Matrix);
 }
 
 #pragma pack(push, 1)
