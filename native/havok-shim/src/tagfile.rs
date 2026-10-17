@@ -3,8 +3,6 @@
 //! se1/notes/havok-replacement-research/spike3-tagfile/hktagfile.py and shapes.py, which
 //! were checked against Havok on all 7,610 vanilla models.
 
-#![allow(non_snake_case)]
-
 use crate::abi::*;
 use crate::backend::{Q, V3};
 use crate::shapes::{new_shape, Kind, Shape};
@@ -32,7 +30,8 @@ pub enum Value {
     Int(i64),
     Real(f32),
     Vec(Vec<f32>),
-    Str(Option<String>),
+    /// A string; no shape field uses one, so only the reader's string table keeps it
+    Str,
     Ref(usize),
     Obj(Box<Object>),
     List(Vec<Value>),
@@ -210,7 +209,10 @@ impl<'a> Reader<'a> {
                 let c = self.class_by_name(mclass.unwrap_or_default())?;
                 Value::Obj(Box::new(self.body(c)?))
             }
-            CSTRING => Value::Str(self.string()?),
+            CSTRING => {
+                self.string()?;
+                Value::Str
+            }
             VOID => Value::Int(0),
             _ => return Err(format!("unknown type {basic}")),
         })
@@ -474,13 +476,11 @@ impl Reader<'_> {
                 _ => vec![0., 0., 0., 0., 0., 0., 0., 1., 1., 1., 1., 1.],
             };
             let q = Q::from_xyzw(t[4] as f64, t[5] as f64, t[6] as f64, t[7] as f64).normalize();
-            let s = V3::new(t[8] as f64, t[9] as f64, t[10] as f64);
             new_shape(
                 Kind::Transform {
                     child: child(o)?,
                     t: V3::new(t[0] as f64, t[1] as f64, t[2] as f64),
                     q,
-                    s,
                 },
                 r,
             )

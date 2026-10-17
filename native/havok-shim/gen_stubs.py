@@ -7,7 +7,7 @@ which mirror HavokWrapper's DllImport declarations. A stub logs its first call a
 returns zero; a stub for a Create* function returns a fresh placeholder object instead,
 so the managed side always gets a usable handle. Functions defined with
 `pub extern "C" fn Name(` or by a `*_setter!(Name, ...)` macro anywhere else in src/
-are skipped.
+are skipped. Run `cargo fmt` afterwards: the committed file is rustfmt-formatted.
 """
 
 import re
@@ -16,9 +16,18 @@ from pathlib import Path
 
 HERE = Path(__file__).parent
 TYPES = {
-    "void*": "*mut c_void", "const char*": "*const c_char", "float": "f32", "double": "f64",
-    "int32_t": "i32", "uint32_t": "u32", "int64_t": "i64", "uint64_t": "u64", "int16_t": "i16",
-    "uint16_t": "u16", "int8_t": "i8", "uint8_t": "u8",
+    "void*": "*mut c_void",
+    "const char*": "*const c_char",
+    "float": "f32",
+    "double": "f64",
+    "int32_t": "i32",
+    "uint32_t": "u32",
+    "int64_t": "i64",
+    "uint64_t": "u64",
+    "int16_t": "i16",
+    "uint16_t": "u16",
+    "int8_t": "i8",
+    "uint8_t": "u8",
     # .NET may marshal bool as one byte or as a 4-byte BOOL: take a byte, return an int
     "bool": "u8",
 }
@@ -46,12 +55,14 @@ def main() -> None:
         "",
     ]
     count = 0
-    for ret, name, params in re.findall(r"^typedef WINAPI (.+?) \(\*(\w+)_t\)\((.*)\);$", cpp, re.M):
+    for ret, name, params in re.findall(
+        r"^typedef WINAPI (.+?) \(\*(\w+)_t\)\((.*)\);$", cpp, re.M
+    ):
         if name in manual:
             continue
         args = []
         if params != "void":
-            for i, p in enumerate(params.split(", ")):
+            for p in params.split(", "):
                 ctype, pname = p.rsplit(" ", 1)
                 args.append(f"_{pname}: {rust_type(ctype)}")
         rtype = rust_type(ret, ret=True)

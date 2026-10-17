@@ -1,7 +1,7 @@
-//! The engine boundary. The ABI layer (world.rs, shapes.rs) keeps Havok's object model
-//! and talks to a physics engine only through `Backend`, with shapes already flattened
-//! into primitives. Rapier implements it here; another engine (Jolt, Bullet) would be a
-//! second implementation of the same trait.
+//! The engine boundary. The ABI layer (world.rs, shapes.rs, constraints.rs) keeps
+//! Havok's object model and talks to a physics engine only through `Backend`, with
+//! shapes already flattened into primitives. Rapier implements it here; another engine
+//! (Jolt, Bullet) would be a second implementation of the same trait.
 
 use rapier3d_f64::prelude::*;
 use std::collections::HashMap;
@@ -23,7 +23,7 @@ pub enum Geom {
         b: V3,
         radius: f64,
     },
-    /// Along `axis` from `a` to `b`
+    /// Axis from `a` to `b`
     Cylinder {
         a: V3,
         b: V3,
@@ -113,7 +113,6 @@ pub trait Backend: Send {
     fn remove_joint(&mut self, id: u64);
     fn step(&mut self, dt: f64);
     fn state(&self, id: u64) -> BodyState;
-    fn contacts(&self) -> usize;
 }
 
 pub struct RapierBackend {
@@ -338,13 +337,5 @@ impl Backend for RapierBackend {
             },
             None => BodyState::default(),
         }
-    }
-
-    fn contacts(&self) -> usize {
-        self.w
-            .narrow_phase
-            .contact_pairs()
-            .filter(|p| p.has_any_active_contact())
-            .count()
     }
 }

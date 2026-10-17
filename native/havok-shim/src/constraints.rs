@@ -2,8 +2,6 @@
 //! landing gear, pistons) and limited hinges with a velocity motor (rotors) become
 //! backend joints; other constraint types are kept as bookkeeping only.
 
-#![allow(non_snake_case)]
-
 use crate::abi::*;
 use crate::backend::{JointDesc, JointKind, Q, V3};
 use crate::shapes::{decompose, v3};

@@ -2,6 +2,9 @@
 //! calls, implemented on top of a pluggable physics backend (Rapier here). Research
 //! prototype for SE1-0056; see README.md for what works and what is stubbed.
 
+// The exports carry Havok.dll's names, and the crate is named Havok for libHavok.so.
+#![allow(non_snake_case)]
+
 mod abi;
 mod backend;
 mod constraints;

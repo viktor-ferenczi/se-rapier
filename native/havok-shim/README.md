@@ -8,7 +8,8 @@ Not a plugin yet: for a test, swap the built library into an isolated instance's
 LinuxCompat `Bin` folder.
 
 ```bash
-python3 gen_stubs.py <linux-native-wrappers>/src/Havok.cpp   # after adding or removing exports
+python3 gen_stubs.py <linux-native-wrappers>/src/Havok.cpp   # after adding or removing exports,
+cargo fmt                                                   # then format src/generated.rs
 cargo build --release                                       # target/release/libHavok.so
 cargo build --profile profiling                             # same code with debug info
 python3 check_exports.py target/release/libHavok.so          # exports match src/
@@ -17,6 +18,9 @@ python3 check_exports.py target/release/libHavok.so          # exports match src
 The release profile uses fat LTO, one codegen unit and no debug info, and
 `.cargo/config.toml` sets the CPU baseline to `x86-64-v2` (SSE4.2), so local builds
 match the released ones.
+
+Setting `HAVOK_SHIM_DEBUG` (to any value) logs body creation and motion type changes to
+stderr.
 
 ## Build and release
 
@@ -49,9 +53,10 @@ version string (`<crate version>-dev` for local builds).
   moving pivot) and limited hinges with a velocity motor (rotors) become joints;
   constraint listeners get their added and removed callbacks.
 - `tagfile.rs`: `HkShapeLoader_LoadShapesListFromBuffer`, a reader for the Havok
-  tagfiles in .mwm models (port of the SE1-0056 spike 3 Python reader). Its test checks
-  the shape trees of all 1,281 distinct vanilla collision files against what the real
-  Havok loads, when the spike 3 cache in `~/.se-test/SE1-0056-blobs` exists.
+  tagfiles in .mwm models (port of the SE1-0056 spike 3 Python reader). Its test
+  (`cargo test`) checks the shape types in the trees of all 1,281 distinct vanilla
+  collision files against what the real Havok loads, when the spike 3 cache in
+  `~/.se-test/SE1-0056-blobs` exists.
 - `backend.rs`: the engine boundary. The ABI layer only calls the `Backend` trait with
   flattened primitives, body descriptions and joint frames, so another engine (Jolt,
   Bullet) is one more implementation of the trait. `RapierBackend` is the only one.
@@ -72,4 +77,5 @@ Stubbed: contact point and collision callbacks (no collision damage, no sounds),
 casts and penetration queries (nothing is ever hit), phantoms and the voxel uniform grid
 (no collision with voxels or triggers), the character controller (its body stays
 where the game puts it), wheels, malleable and other constraint types, break-off,
-deactivation, ragdolls, and every function in `generated.rs`.
+deactivation, ragdolls, and every function in `generated.rs`. Convex transform shapes
+ignore their scale, which is 1 in every vanilla model.

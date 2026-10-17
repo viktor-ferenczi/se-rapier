@@ -129,7 +129,7 @@ pub fn flag(b: u8) -> bool {
     b != 0
 }
 
-/// HAVOK_SHIM_DEBUG=1 logs body and motion changes to stderr.
+/// HAVOK_SHIM_DEBUG set to any value logs body and motion changes to stderr.
 pub fn debug() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("HAVOK_SHIM_DEBUG").is_some())

@@ -1,8 +1,6 @@
 //! Havok shape objects, the shape exports the game uses, and flattening a shape tree
 //! into backend primitives.
 
-#![allow(non_snake_case)]
-
 use crate::abi::*;
 use crate::backend::{Geom, Prim, Q, V3};
 use std::ffi::c_void;
@@ -47,11 +45,11 @@ pub enum Kind {
         child: *mut Shape,
         t: V3,
     },
+    /// Havok's scale is ignored: it is 1 in every vanilla model
     Transform {
         child: *mut Shape,
         t: V3,
         q: Q,
-        s: V3,
     },
     List {
         children: Vec<*mut Shape>,
@@ -195,7 +193,7 @@ pub fn flatten(p: *mut Shape, pos: V3, rot: Q, out: &mut Vec<Prim>) {
             },
         }),
         Kind::Translate { child, t } => flatten(*child, pos + rot * *t, rot, out),
-        Kind::Transform { child, t, q, s: _ } => flatten(*child, pos + rot * *t, rot * *q, out),
+        Kind::Transform { child, t, q } => flatten(*child, pos + rot * *t, rot * *q, out),
         Kind::List { children } => children.iter().for_each(|c| flatten(*c, pos, rot, out)),
         Kind::Grid { blocks, .. } => blocks
             .iter()
@@ -351,7 +349,7 @@ pub extern "C" fn HkConvexTransformShape_CreateTranslated(
     child: *mut c_void,
     t: Vector3,
     r: Quaternion,
-    s: Vector3,
+    _s: Vector3,
     _ref_policy: i32,
 ) -> *mut c_void {
     let radius = if child.is_null() {
@@ -364,7 +362,6 @@ pub extern "C" fn HkConvexTransformShape_CreateTranslated(
             child: child as *mut Shape,
             t: v3(t),
             q: q(r),
-            s: v3(s),
         },
         radius,
     )
@@ -387,7 +384,6 @@ pub extern "C" fn HkConvexTransformShape_Create(
             child: child as *mut Shape,
             t,
             q: r,
-            s: V3::ONE,
         },
         radius,
     )
@@ -404,7 +400,6 @@ pub extern "C" fn HkTransformShape_CreateWithTranslation(
             child: child as *mut Shape,
             t: v3(t),
             q: q(r),
-            s: V3::ONE,
         },
         0.0,
     )

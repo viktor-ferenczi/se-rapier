@@ -1,7 +1,5 @@
-//! Worlds, rigid bodies, gravity actions, constraints (bookkeeping only), listeners and
-//! the stepping exports. Engine work goes through `Backend`.
-
-#![allow(non_snake_case)]
+//! Worlds, rigid bodies and their construction info, gravity actions, the group filter,
+//! the character body and the stepping exports. Engine work goes through `Backend`.
 
 use crate::abi::*;
 use crate::backend::{Backend, BodyDesc, Motion, RapierBackend, Q, V3};
@@ -654,9 +652,6 @@ cinfo_setter!(HkRigidBodyCinfo_SetMaxLinearVelocity, f32, |b, v| b
 cinfo_setter!(HkRigidBodyCinfo_SetMaxAngularVelocity, f32, |b, v| b
     .max_angular_velocity =
     v);
-cinfo_setter!(HkRigidBodyCinfo_SetCollisionFilterInfo, u32, |b, v| b
-    .filter_info =
-    v);
 cinfo_setter!(
     HkRigidBodyCinfo_SetMassProperties,
     HkMassProperties,
@@ -942,11 +937,6 @@ pub extern "C" fn HkRigidBody_SetLayer(e: *mut c_void, l: i32) {
     rebuild(e, |b| {
         b.filter_info = (b.filter_info & !0x1f) | (l as u32 & 0x1f)
     })
-}
-
-#[no_mangle]
-pub extern "C" fn HkRigidBody_GetLayer(e: *mut c_void) -> i32 {
-    layer(unsafe { body(e).filter_info }) as i32
 }
 
 #[no_mangle]
