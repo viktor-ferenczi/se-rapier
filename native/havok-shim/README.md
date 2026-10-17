@@ -26,6 +26,10 @@ cargo build --release                                       # target/release/lib
 - `constraints.rs`: fixed constraints (connectors, landing gear, pistons with their
   moving pivot) and limited hinges with a velocity motor (rotors) become joints;
   constraint listeners get their added and removed callbacks.
+- `tagfile.rs`: `HkShapeLoader_LoadShapesListFromBuffer`, a reader for the Havok
+  tagfiles in .mwm models (port of the SE1-0056 spike 3 Python reader). Its test checks
+  the shape trees of all 1,281 distinct vanilla collision files against what the real
+  Havok loads, when the spike 3 cache in `~/.se-test/SE1-0056-blobs` exists.
 - `backend.rs`: the engine boundary. The ABI layer only calls the `Backend` trait with
   flattened primitives, body descriptions and joint frames, so another engine (Jolt,
   Bullet) is one more implementation of the trait. `RapierBackend` is the only one.
@@ -35,7 +39,7 @@ cargo build --release                                       # target/release/lib
 
 ## State
 
-Works: world creation with the game's solver settings (iterations times microsteps
+Works: model collision loading, world creation with the game's solver settings (iterations times microsteps
 become Rapier solver iterations), rigid bodies with their shapes, mass properties,
 gravity actions and collision layers, the multithreaded step entry points, fixed and
 hinge joints with velocity motors, constraint listeners. Run through the SE1-0172

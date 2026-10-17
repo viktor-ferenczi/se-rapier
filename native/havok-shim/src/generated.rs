@@ -2925,17 +2925,6 @@ pub extern "C" fn HkShapeCutterUtil_Cut(
     unsafe { std::mem::zeroed() }
 }
 #[no_mangle]
-pub extern "C" fn HkShapeLoader_LoadShapesListFromBuffer(
-    _cBuffer: i32,
-    _buffer: *mut c_void,
-    _shapeBuffer: *mut c_void,
-    _containsScene: *mut c_void,
-    _containsDestruction: *mut c_void,
-) -> i32 {
-    stub("HkShapeLoader_LoadShapesListFromBuffer");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
 pub extern "C" fn HkShapeLoader_LoadShapesListFromFile(
     _fileName: *const c_char,
     _shapeBuffer: *mut c_void,
@@ -3910,8 +3899,4 @@ pub extern "C" fn HkpCollidableRemovedEvent_GetRigidBody(_instance: *mut c_void)
 #[no_mangle]
 pub extern "C" fn HkSimpleShapePhantom_SetTransform(_instance: *mut c_void, _matrix: Matrix) {
     stub("HkSimpleShapePhantom_SetTransform");
-}
-#[no_mangle]
-pub extern "C" fn HkIntermediateBuffer_ReleaseUnmanaged(_memory: *mut c_void) {
-    stub("HkIntermediateBuffer_ReleaseUnmanaged");
 }

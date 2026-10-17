@@ -7,4 +7,5 @@ mod backend;
 mod constraints;
 mod generated;
 mod shapes;
+mod tagfile;
 mod world;
