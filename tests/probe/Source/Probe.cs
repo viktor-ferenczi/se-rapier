@@ -2,8 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using HarmonyLib;
 using Sandbox.Engine.Voxels;
 using Sandbox.Game.Entities;
+using Sandbox.Game.Entities.Character;
 using Sandbox.Game.Entities.Planet;
 using Sandbox.Game.World;
 using Sandbox.ModAPI;
@@ -46,6 +48,7 @@ public class Plugin : IPlugin
         )
             if (s.Trim().Length > 0)
                 Pending.Enqueue(s.Trim());
+        new Harmony("rapier-probe").PatchAll(typeof(Plugin).Assembly);
         Log($"loaded, scenarios: {string.Join(",", Pending)}");
     }
 
@@ -116,6 +119,20 @@ public class Plugin : IPlugin
     public void Dispose() { }
 }
 
+// The player's input handler calls MoveAndRotate every frame with no input, which would
+// cancel a scenario's movement, so a scenario's movement replaces the input.
+[HarmonyPatch(typeof(MyCharacter), nameof(MyCharacter.MoveAndRotate))]
+public static class MovePatch
+{
+    public static Vector3? Forced;
+
+    public static void Prefix(ref Vector3 moveIndicator)
+    {
+        if (Forced is Vector3 m)
+            moveIndicator = m;
+    }
+}
+
 public abstract class Scenario
 {
     public string Name;
@@ -160,18 +177,25 @@ public abstract class Scenario
         Tangent = Vector3D.Normalize(Vector3D.Reject(tangent, Up));
         Start = Plugin.Now;
         Setup();
-        Plugin.Log(
-            $"{Name}: planet {Planet.StorageName} at {Surface}, gravity {Grids[0].Physics?.Gravity.Length() ?? 0:F2}"
-        );
-        startPos = Grids[0].Physics?.CenterOfMassWorld ?? Grids[0].PositionComp.GetPosition();
+        Plugin.Log($"{Name}: planet {Planet.StorageName} at {Surface}");
+        startPos = Pos(Tracked);
+        initialBlocks = Grids.Count > 0 ? Grids[0].BlocksCount : 0;
     }
+
+    protected void ResetStart(Vector3D p) => startPos = p;
+
+    /// The entity whose motion goes to probe.tsv
+    protected virtual MyEntity Tracked => Grids[0];
+
+    protected virtual Vector3D Pos(MyEntity e) =>
+        e.Physics?.CenterOfMassWorld ?? e.PositionComp.GetPosition();
 
     protected abstract void Setup();
 
-    /// Height of a grid's center of mass above the reference
-    protected virtual double Height(MyCubeGrid g)
+    /// Height of the tracked entity's center of mass above the reference
+    protected virtual double Height(MyEntity g)
     {
-        var c = g.Physics.CenterOfMassWorld;
+        var c = Pos(g);
         var s = Planet.GetClosestSurfacePointGlobal(ref c);
         return Vector3D.Dot(c - s, Vector3D.Normalize(c - Planet.PositionComp.GetPosition()));
     }
@@ -182,13 +206,13 @@ public abstract class Scenario
     {
         var t = Plugin.Now - Start;
         Step(t);
-        var g = Grids[0];
-        if (g.Physics != null && t >= nextRow)
+        var g = Tracked;
+        if (g?.Physics != null && t >= nextRow)
         {
             nextRow += 0.1;
             lastHeight = Height(g);
             lastSpeed = g.Physics.LinearVelocity.Length();
-            var moved = Vector3D.Reject(g.Physics.CenterOfMassWorld - startPos, Up).Length();
+            var moved = Vector3D.Reject(Pos(g) - startPos, Up).Length();
             Plugin.Row(
                 $"{Name}\t{t:F2}\t{lastHeight:F3}\t{lastSpeed:F3}\t{g.Physics.AngularVelocity.Length():F3}\t{moved:F3}"
             );
@@ -196,7 +220,17 @@ public abstract class Scenario
         return t < Duration;
     }
 
-    public string Summary() => $"height {lastHeight:F3} speed {lastSpeed:F3}";
+    public virtual string Summary()
+    {
+        var g = Grids[0];
+        var blocks = g.GetBlocks();
+        var integrity =
+            blocks.Sum(b => b.Integrity) / Math.Max(1f, blocks.Sum(b => b.MaxIntegrity));
+        var deformed = blocks.Count(b => b.HasDeformation);
+        return $"height {lastHeight:F3} speed {lastSpeed:F3} blocks {blocks.Count}/{initialBlocks} integrity {integrity:P1} deformed {deformed}";
+    }
+
+    private int initialBlocks;
 
     public virtual void Cleanup()
     {
@@ -211,7 +245,8 @@ public abstract class Scenario
         int ny,
         int nz,
         Vector3D center,
-        Vector3 velocity = default
+        Vector3 velocity = default,
+        bool isStatic = false
     )
     {
         var edge = size == MyCubeSize.Large ? 2.5 : 0.5;
@@ -219,7 +254,7 @@ public abstract class Scenario
         var ob = new MyObjectBuilder_CubeGrid
         {
             GridSizeEnum = size,
-            IsStatic = false,
+            IsStatic = isStatic,
             PersistentFlags =
                 MyPersistentEntityFlags2.InScene | MyPersistentEntityFlags2.CastShadows,
             DisplayName = "Probe" + Name,
@@ -258,6 +293,12 @@ public static class Scenarios
             "slide_large" => new Slide(),
             "drill" => new Drill(),
             "asteroid" => new Asteroid(),
+            "crash_small" => new Drop(MyCubeSize.Small, 4, 4, 4, 40),
+            "crash_large" => new Drop(MyCubeSize.Large, 3, 3, 3, 40),
+            "throw_small" => new Throw(),
+            "char_walk" => new CharWalk(),
+            "char_platform" => new CharPlatform(),
+            "char_jetpack" => new CharJetpack(),
             _ => null,
         };
 
@@ -281,6 +322,135 @@ public static class Scenarios
         }
     }
 
+    // The local character: out of its seat, placed on the spot, driven like the player
+    private abstract class Walker : Scenario
+    {
+        protected static MyCharacter C => MySession.Static.LocalCharacter;
+        protected override MyEntity Tracked => C;
+
+        protected override Vector3D Pos(MyEntity e) => e.PositionComp.GetPosition();
+
+        private double nextLog;
+        private bool placed;
+
+        protected abstract Vector3D Feet { get; }
+
+        protected override void Setup()
+        {
+            if (MySession.Static.ControlledEntity is MyShipController seat)
+                seat.Use();
+        }
+
+        protected override void Step(double t)
+        {
+            if (!placed && t > 0.3 && !C.IsSitting)
+            {
+                placed = true;
+                ResetStart(Feet);
+                C.JetpackComp?.TurnOnJetpack(false);
+                ((VRage.ModAPI.IMyEntity)C).SetWorldMatrix(
+                    MatrixD.CreateWorld(Feet, Vector3D.Cross(Up, Vector3D.Cross(Tangent, Up)), Up)
+                );
+                C.Physics.LinearVelocity = Vector3.Zero;
+            }
+            MovePatch.Forced = null;
+            Drive(t);
+            if (t >= nextLog)
+            {
+                nextLog += 0.25;
+                Plugin.Log(
+                    $"{Name} t {t:F2} ground {C.CharacterGroundState} move {C.GetCurrentMovementState()} supported {C.Physics?.CharacterProxy?.Supported} health {C.StatComp?.Health?.Value:F1} height {Height(C):F2}"
+                );
+            }
+        }
+
+        protected abstract void Drive(double t);
+
+        protected void Move(float x, float y, float z)
+        {
+            MovePatch.Forced = new Vector3(x, y, z);
+            C.MoveAndRotate(new Vector3(x, y, z), Vector2.Zero, 0);
+        }
+
+        public override string Summary() =>
+            $"height {Height(C):F3} speed {C.Physics.LinearVelocity.Length():F3} health {C.StatComp?.Health?.Value:F1} ground {C.CharacterGroundState}";
+
+        public override void Cleanup()
+        {
+            MovePatch.Forced = null;
+            base.Cleanup();
+        }
+    }
+
+    // Stand on the terrain, walk forward 4 s, stop, jump
+    private class CharWalk : Walker
+    {
+        protected override double Duration => 12;
+        private bool jumped;
+        protected override Vector3D Feet => Surface + Up * 0.3;
+
+        protected override void Drive(double t)
+        {
+            if (t >= 2 && t < 6)
+                Move(0, 0, -1);
+            else if (t >= 8 && !jumped)
+            {
+                jumped = true;
+                C.Jump(Vector3.Zero);
+            }
+        }
+    }
+
+    // Walk off the edge of a static large grid platform 8 m above the terrain
+    private class CharPlatform : Walker
+    {
+        protected override double Duration => 14;
+        protected override Vector3D Feet => Surface + Up * (8 + 1.25 + 0.2);
+
+        protected override void Setup()
+        {
+            Grid(MyCubeSize.Large, 6, 1, 6, Surface + Up * 8, default, isStatic: true);
+            base.Setup();
+        }
+
+        protected override void Drive(double t)
+        {
+            if (t >= 2 && t < 10)
+                Move(0, 0, -1);
+        }
+    }
+
+    // Fly up 2 s with the jetpack, switch it off 3 s later and fall back onto the terrain
+    private class CharJetpack : Walker
+    {
+        protected override double Duration => 14;
+        protected override Vector3D Feet => Surface + Up * 0.3;
+
+        protected override void Drive(double t)
+        {
+            if (t >= 1 && t < 1.05)
+                C.JetpackComp?.TurnOnJetpack(true);
+            if (t >= 1.5 && t < 3.5)
+                Move(0, 1, 0);
+            if (t >= 5 && t < 5.05)
+                C.JetpackComp?.TurnOnJetpack(false);
+        }
+    }
+
+    // A small grid thrown at the ground at 25 m/s, 45 degrees down
+    private class Throw : Scenario
+    {
+        protected override void Setup() =>
+            Grid(
+                MyCubeSize.Small,
+                3,
+                3,
+                3,
+                Surface + Up * 6 - Tangent * 6,
+                (Vector3)((Tangent - Up) * (25 / Math.Sqrt(2)))
+            );
+    }
+
     // A large grid pushed along the surface at 10 m/s
     private class Slide : Scenario
     {
@@ -301,7 +471,7 @@ public static class Scenarios
             Grid(MyCubeSize.Small, 3, 3, 3, Surface + Up * 2);
         }
 
-        protected override double Height(MyCubeGrid g) =>
+        protected override double Height(MyEntity g) =>
             Vector3D.Dot(g.Physics.CenterOfMassWorld - reference, Up);
 
         protected override void Step(double t)
@@ -342,7 +512,7 @@ public static class Scenarios
             Grid(MyCubeSize.Small, 3, 3, 3, rockCenter + Up * 80);
         }
 
-        protected override double Height(MyCubeGrid g) =>
+        protected override double Height(MyEntity g) =>
             Vector3D.Dot(g.Physics.CenterOfMassWorld - rockCenter, Up);
 
         public override void Cleanup()
