@@ -366,3 +366,7 @@ MigrationBackup/
 
 # Plugin specific
 *.il
+
+# Rust (native/havok-shim)
+/native/havok-shim/target/
+/native/havok-shim/dist/

@@ -1,0 +1,176 @@
+name: havok-shim
+
+# Builds native/havok-shim for Linux (libHavok.so) and Windows (libHavok.dll, cross-built
+# with MinGW-w64) on one Ubuntu runner and packs both into havok-shim-<version>.zip.
+#
+#   * push to main         -> public release v<version>, marked latest.
+#   * ready pull request   -> draft pre-release v<version>-pr.<number>, replacing the PR's
+#                             previous draft on every push.
+#   * draft pull request   -> build and check only, no release.
+#   * PR closed or turned
+#     back into a draft    -> delete the PR's draft releases.
+#   * manual dispatch      -> dry run: compute the next main version, build, upload the
+#                             ZIP as a workflow artifact (3 days), publish nothing.
+#
+# Version: <Rapier version>.<build>, e.g. 0.36.1.4. The Rapier version is the resolved
+# rapier3d-f64 in Cargo.lock. The build number is one more than the highest existing
+# v<Rapier version>.<N> tag, so it counts main releases only, survives reruns and starts
+# again at 1 when Rapier changes. A rerun of a main commit that already has a release
+# tag rebuilds that version and publishes nothing.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, closed]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# One run per PR, a new push cancels the old one. Main runs queue instead, so two main
+# builds never pick the same build number.
+concurrency:
+  group: havok-shim-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  cleanup-pr-releases:
+    if: github.event_name == 'pull_request' && (github.event.action == 'closed' || github.event.action == 'converted_to_draft')
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Delete the PR's draft releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq ".[] | select(.draft and (.tag_name | test(\"-pr\\\\.$PR\$\"))) | [.id, .tag_name] | @tsv" |
+          while IFS=$'\t' read -r id tag; do
+            echo "Deleting draft release $tag"
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id" --silent
+          done
+
+  build:
+    if: github.event_name != 'pull_request' || (github.event.action != 'closed' && github.event.action != 'converted_to_draft')
+    runs-on: ubuntu-24.04
+    env:
+      HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      PR: ${{ github.event.pull_request.number }}
+      DRAFT_PR: ${{ github.event.pull_request.draft }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.HEAD_SHA }}
+
+      - name: Version
+        id: version
+        run: |
+          set -euo pipefail
+          base="$(awk '$0 == "name = \"rapier3d-f64\"" { getline; gsub(/version = |"/, ""); print; exit }' native/havok-shim/Cargo.lock)"
+          if [[ ! "$base" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "No rapier3d-f64 version in Cargo.lock: '$base'" >&2
+            exit 1
+          fi
+          # Highest build number released on this base, and whether HEAD already has one.
+          last=0 released=""
+          re="^refs/tags/v${base//./\\.}\\.([0-9]+)(\\^\\{\\})?$"
+          while read -r sha ref; do
+            [[ "$ref" =~ $re ]] || continue
+            n="${BASH_REMATCH[1]}"
+            (( n > last )) && last=$n
+            [[ "$sha" == "$HEAD_SHA" ]] && released=$n
+          done < <(git ls-remote --tags origin)
+
+          publish=none
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            version="${base}.$((last + 1))-pr.${PR}"
+            [[ "$DRAFT_PR" == false ]] && publish=draft
+          elif [[ -n "$released" ]]; then
+            version="${base}.${released}"
+            echo "::notice::$HEAD_SHA is already released as v$version, nothing to publish."
+          else
+            version="${base}.$((last + 1))"
+            [[ "$GITHUB_EVENT_NAME" == push ]] && publish=release
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          echo "Rapier $base, last main build $last: version $version, publish $publish" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Install toolchains
+        run: |
+          rustup target add x86_64-unknown-linux-gnu x86_64-pc-windows-gnu
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-mingw-w64-x86-64
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/havok-shim
+          key: x86_64-linux-gnu+x86_64-windows-gnu
+
+      - name: Build
+        working-directory: native/havok-shim
+        env:
+          HAVOK_SHIM_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          cargo build --release --locked --target x86_64-unknown-linux-gnu
+          cargo build --release --locked --target x86_64-pc-windows-gnu
+
+      - name: Check exports and package
+        working-directory: native/havok-shim
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp target/x86_64-unknown-linux-gnu/release/libHavok.so dist/
+          cp target/x86_64-pc-windows-gnu/release/Havok.dll dist/libHavok.dll
+          python3 check_exports.py dist/libHavok.so dist/libHavok.dll
+          stamped="$(python3 -c 'import ctypes, sys; f = ctypes.CDLL(sys.argv[1]).HavokShimVersion; f.restype = ctypes.c_char_p; print(f().decode())' dist/libHavok.so)"
+          [[ "$stamped" == "$VERSION" ]] || { echo "HavokShimVersion is '$stamped', expected '$VERSION'" >&2; exit 1; }
+          cat > dist/README.txt <<EOF
+          havok-shim $VERSION (commit $HEAD_SHA), research prototype of SE1-0056.
+          Havok.dll's C ABI on Rapier $(cut -d. -f1-3 <<< "$VERSION").
+
+          libHavok.so   Linux x86-64, replaces LinuxCompat's Bin/libHavok.so.
+          libHavok.dll  Windows x86-64. The game loads it as Havok.dll
+                        (DllImport("Havok.dll")), so rename it to Havok.dll.
+          EOF
+          (cd dist && sha256sum libHavok.so libHavok.dll > SHA256SUMS && zip -q "../havok-shim-$VERSION.zip" libHavok.so libHavok.dll README.txt SHA256SUMS)
+          ls -l "havok-shim-$VERSION.zip"
+
+      - name: Upload dry-run ZIP
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v7
+        with:
+          name: havok-shim-${{ steps.version.outputs.version }}
+          path: native/havok-shim/havok-shim-${{ steps.version.outputs.version }}.zip
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Publish
+        if: steps.version.outputs.publish != 'none'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          PUBLISH: ${{ steps.version.outputs.publish }}
+        run: |
+          set -euo pipefail
+          zip="native/havok-shim/havok-shim-$VERSION.zip"
+          notes="havok-shim $VERSION: \`libHavok.so\` (Linux) and \`libHavok.dll\` (Windows) built from $HEAD_SHA.
+          The game loads the Windows library as \`Havok.dll\`, so rename \`libHavok.dll\` to \`Havok.dll\` before use.
+          Research prototype of SE1-0056, see \`native/havok-shim/README.md\` for what works."
+          if [[ "$PUBLISH" == draft ]]; then
+            gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+              --jq ".[] | select(.draft and (.tag_name | test(\"-pr\\\\.$PR\$\"))) | [.id, .tag_name] | @tsv" |
+            while IFS=$'\t' read -r id tag; do
+              echo "Replacing draft release $tag"
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id" --silent
+            done
+            gh release create "v$VERSION" "$zip" --draft --prerelease --target "$HEAD_SHA" \
+              --title "havok-shim v$VERSION (PR #$PR)" --notes "$notes"
+          else
+            gh release create "v$VERSION" "$zip" --latest --target "$HEAD_SHA" \
+              --title "havok-shim v$VERSION" --notes "$notes"
+          fi

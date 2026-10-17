@@ -1,0 +1,30 @@
+[package]
+name = "havok-shim"
+version = "0.1.0"
+edition = "2021"
+description = "Drop-in libHavok.so for Space Engineers 1 with Rapier behind the Havok.dll C ABI (research prototype, SE1-0056)"
+license = "MIT"
+
+[lib]
+name = "Havok"
+crate-type = ["cdylib"]
+
+[dependencies]
+rapier3d-f64 = "=0.36.1"
+
+# Shipped builds: full optimization, no debug info. The CPU baseline (x86-64-v2) is in
+# .cargo/config.toml so local builds match the released ones.
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = false
+strip = "symbols"
+
+# Release code with debug info, for profilers and backtraces:
+# cargo build --profile profiling
+[profile.profiling]
+inherits = "release"
+debug = 1
+strip = "none"

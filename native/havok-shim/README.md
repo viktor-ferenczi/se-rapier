@@ -1,0 +1,81 @@
+# havok-shim: Havok.dll's C ABI on Rapier
+
+Research prototype for SE1-0056. It builds a `libHavok.so` that exports every function
+of the `Havok.dll` C ABI the game's `HavokWrapper` calls (864, generated from the same
+declarations as linux-native-wrappers' `Havok.cpp`), so LinuxCompat loads it in place
+of the PE-loader wrapper. The physics behind it is Rapier (`rapier3d-f64` 0.36.1).
+Not a plugin yet: for a test, swap the built library into an isolated instance's
+LinuxCompat `Bin` folder.
+
+```bash
+python3 gen_stubs.py <linux-native-wrappers>/src/Havok.cpp   # after adding or removing exports,
+cargo fmt                                                   # then format src/generated.rs
+cargo build --release                                       # target/release/libHavok.so
+cargo build --profile profiling                             # same code with debug info
+python3 check_exports.py target/release/libHavok.so          # exports match src/
+```
+
+The release profile uses fat LTO, one codegen unit and no debug info, and
+`.cargo/config.toml` sets the CPU baseline to `x86-64-v2` (SSE4.2), so local builds
+match the released ones.
+
+Setting `HAVOK_SHIM_DEBUG` (to any value) logs body creation and motion type changes to
+stderr.
+
+## Build and release
+
+`.github/workflows/havok-shim.yml` builds `libHavok.so` and a Windows `libHavok.dll`
+(cross-built with MinGW-w64, `x86_64-pc-windows-gnu`) on one Ubuntu runner, checks
+their exports with `check_exports.py` and packs both into `havok-shim-<version>.zip`.
+The game's `DllImport("Havok.dll")` needs the Windows library renamed to `Havok.dll`.
+
+The version is the resolved `rapier3d-f64` version from `Cargo.lock` plus a build
+number: `0.36.1.1`, `0.36.1.2`, ... Each push to `main` publishes the next one as a
+release; the number is one more than the highest `v0.36.1.N` tag and starts again at 1
+when Rapier changes. A pull request that is ready for review gets a draft release
+`v<next>-pr.<number>`, replaced on every push and deleted when the pull request closes
+or goes back to draft. Draft pull requests only build. A manual run is a dry run that
+uploads the ZIP as a workflow artifact for 3 days. `HavokShimVersion()` returns the
+version string (`<crate version>-dev` for local builds).
+
+## Layout
+
+- `abi.rs`: the value types as HavokWrapper marshals them, stub logging.
+- `shapes.rs`: Havok shape objects (box, sphere, capsule, cylinder, convex vertices,
+  convex translate and transform, list, Keen's grid shape, BV, static compound,
+  compressed mesh) and the mass property computations, plus flattening a shape tree
+  into backend primitives.
+- `world.rs`: worlds, rigid bodies, construction info, gravity actions, the group
+  filter, the character body, and the step. HavokWrapper reads entity transform,
+  rotation, velocities, motion type, island and world straight from native memory;
+  `EntityMem` is that layout and `HkEntity_GetFieldOffsets` reports it.
+- `constraints.rs`: fixed constraints (connectors, landing gear, pistons with their
+  moving pivot) and limited hinges with a velocity motor (rotors) become joints;
+  constraint listeners get their added and removed callbacks.
+- `tagfile.rs`: `HkShapeLoader_LoadShapesListFromBuffer`, a reader for the Havok
+  tagfiles in .mwm models (port of the SE1-0056 spike 3 Python reader). Its test
+  (`cargo test`) checks the shape types in the trees of all 1,281 distinct vanilla
+  collision files against what the real Havok loads, when the spike 3 cache in
+  `~/.se-test/SE1-0056-blobs` exists.
+- `backend.rs`: the engine boundary. The ABI layer only calls the `Backend` trait with
+  flattened primitives, body descriptions and joint frames, so another engine (Jolt,
+  Bullet) is one more implementation of the trait. `RapierBackend` is the only one.
+- `generated.rs`: written by `gen_stubs.py`, a stub for every export without a hand
+  implementation. A stub logs its first call to stderr and returns zero; stubbed
+  `*_Create*` functions return a zeroed block so callers always get a handle.
+
+## State
+
+Works: model collision loading, world creation with the game's solver settings (iterations times microsteps
+become Rapier solver iterations), rigid bodies with their shapes, mass properties,
+gravity actions and collision layers, the multithreaded step entry points, fixed and
+hinge joints with velocity motors, constraint listeners. Run through the SE1-0172
+`havok_bench` (scenes built the way the game builds them, through the C ABI), it
+reproduces the standalone Rapier results.
+
+Stubbed: contact point and collision callbacks (no collision damage, no sounds), ray
+casts and penetration queries (nothing is ever hit), phantoms and the voxel uniform grid
+(no collision with voxels or triggers), the character controller (its body stays
+where the game puts it), wheels, malleable and other constraint types, break-off,
+deactivation, ragdolls, and every function in `generated.rs`. Convex transform shapes
+ignore their scale, which is 1 in every vanilla model.
