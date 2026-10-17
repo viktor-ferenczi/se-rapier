@@ -209,17 +209,33 @@ impl Backend for RapierBackend {
             Group::from_bits_truncate(d.layer_mask),
             InteractionTestMode::And,
         );
+        // Convex pieces go into one compound collider (its own BVH, like Havok's grid
+        // shape): a collider per block piece costs 3 to 30 times the step time.
+        let mut parts = vec![];
+        let mut singles = vec![];
         for p in &d.prims {
             if let Some(c) = Self::collider(p) {
-                let c = c
-                    .density(0.0)
-                    .friction(d.friction)
-                    .restitution(d.restitution)
-                    .collision_groups(groups);
-                self.w
-                    .colliders
-                    .insert_with_parent(c, handle, &mut self.w.bodies);
+                match p.geom {
+                    Geom::Mesh { .. } => singles.push(c),
+                    _ => parts.push((c.position, c.shape)),
+                }
             }
+        }
+        if parts.len() == 1 {
+            let (pos, shape) = parts.pop().unwrap();
+            singles.push(ColliderBuilder::new(shape).position(pos));
+        } else if !parts.is_empty() {
+            singles.push(ColliderBuilder::compound(parts));
+        }
+        for c in singles {
+            let c = c
+                .density(0.0)
+                .friction(d.friction)
+                .restitution(d.restitution)
+                .collision_groups(groups);
+            self.w
+                .colliders
+                .insert_with_parent(c, handle, &mut self.w.bodies);
         }
         let id = self.next;
         self.next += 1;
