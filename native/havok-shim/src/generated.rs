@@ -2523,19 +2523,6 @@ pub extern "C" fn HkWheelConstraintData_SetSteeringAngle(_instance: *mut c_void,
     stub("HkWheelConstraintData_SetSteeringAngle");
 }
 #[no_mangle]
-pub extern "C" fn HkWheelResponseModifierUtil_Create(
-    _rigidBody: *mut c_void,
-    _softness: *mut c_void,
-    _acceleration: *mut c_void,
-) -> *mut c_void {
-    stub("HkWheelResponseModifierUtil_Create");
-    placeholder("HkWheelResponseModifierUtil_Create")
-}
-#[no_mangle]
-pub extern "C" fn HkWheelResponseModifierUtil_Release(_instance: *mut c_void) {
-    stub("HkWheelResponseModifierUtil_Release");
-}
-#[no_mangle]
 pub extern "C" fn HkWorld_Create(
     _enableGlobalGravity: u8,
     _broadphaseCubeSideLength: f32,

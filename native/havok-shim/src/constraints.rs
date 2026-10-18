@@ -461,7 +461,13 @@ pub extern "C" fn HkConstraint_GetPivotsInWorld(
 ) {
     let c = unsafe { constraint(c) };
     if let Some(d) = unsafe { data(c.data) } {
-        for (p, b, f) in [(out_a, c.a, d.f1), (out_b, c.b, d.f2)] {
+        // A wheel's chassis frame comes from its axes (MyMotorSuspension detaches the
+        // wheel when the pivots drift apart across the suspension axis)
+        let f2 = match &d.kind {
+            DataKind::Wheel(w) => w.frame_b(),
+            _ => d.f2,
+        };
+        for (p, b, f) in [(out_a, c.a, d.f1), (out_b, c.b, f2)] {
             let (pos, rot) = crate::world::pose(b);
             out(p, crate::shapes::to_v3(pos + rot * f.0));
         }

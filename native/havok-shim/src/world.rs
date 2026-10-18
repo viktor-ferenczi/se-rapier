@@ -134,6 +134,8 @@ pub struct Body {
     can_sleep: bool,
     /// Logged as lost inside voxel terrain
     lost: bool,
+    /// A wheel (HkWheelResponseModifierUtil_Create): see `Material::wheel`
+    pub wheel: bool,
     /// Activation listeners (HkActivationListener)
     activation: Vec<*mut c_void>,
     /// Character construction info (HkCharacterRigidBodyCinfo)
@@ -185,6 +187,7 @@ impl Body {
             name: None,
             can_sleep: true,
             lost: false,
+            wheel: false,
             activation: vec![],
             char_max_slope: std::f32::consts::FRAC_PI_3,
             char_up: V3::Y,
@@ -1553,4 +1556,28 @@ pub extern "C" fn HkRigidBody_ReleaseGravity(action: *mut c_void) {
     defer_in_step!(HkRigidBody_ReleaseGravity(action));
     let _g = lock();
     unsafe { (*(action as *mut GravityAction)).added = false };
+}
+
+/// MyMotorSuspension attaches Havok's wheel response modifier to the wheel body; the
+/// shim only marks the body as a wheel (`Body::wheel`). The handle holds the body: it
+/// must be a pointer of its own, as HavokWrapper maps native pointers to its objects.
+#[no_mangle]
+pub extern "C" fn HkWheelResponseModifierUtil_Create(
+    rb: *mut c_void,
+    _softness: *mut c_void,
+    _acceleration: *mut c_void,
+) -> *mut c_void {
+    let _g = lock();
+    unsafe { body(rb).wheel = true };
+    Box::into_raw(Box::new(rb)) as *mut c_void
+}
+
+#[no_mangle]
+pub extern "C" fn HkWheelResponseModifierUtil_Release(util: *mut c_void) {
+    if util.is_null() {
+        return;
+    }
+    let _g = lock();
+    let rb = unsafe { *Box::from_raw(util as *mut *mut c_void) };
+    unsafe { body(rb).wheel = false };
 }

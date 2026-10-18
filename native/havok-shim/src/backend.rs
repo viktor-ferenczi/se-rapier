@@ -115,6 +115,9 @@ pub struct Material {
     pub friction: f64,
     pub restitution: f64,
     pub enabled: bool,
+    /// A wheel touches: its friction stays as the game set it (MyWheel), without the
+    /// grid and sliding factors
+    pub wheel: bool,
 }
 
 /// Called during the step for every contact manifold, before the solver.
@@ -409,6 +412,7 @@ impl PhysicsHooks for Hooks<'_> {
             friction: (c1.friction() * c2.friction()).max(0.0).sqrt(),
             restitution: (c1.restitution() * c2.restitution()).max(0.0).sqrt(),
             enabled: true,
+            wheel: false,
         };
         let v = |rb: Option<RigidBodyHandle>, p: V3| {
             rb.and_then(|h| ctx.bodies.get(h))
@@ -467,7 +471,9 @@ impl PhysicsHooks for Hooks<'_> {
             })
             .fold(0.0, f64::max);
         let voxel = c1.shape().as_trimesh().is_some() || c2.shape().as_trimesh().is_some();
-        *m.friction = if slip > SLIP_SPEED {
+        *m.friction = if mat.wheel {
+            mat.friction
+        } else if slip > SLIP_SPEED {
             mat.friction * kinetic_factor(voxel, slip)
         } else if voxel {
             mat.friction

@@ -425,6 +425,7 @@ impl ContactHook for Hook<'_> {
         mat.friction = pair.props.friction as f64;
         mat.restitution = pair.props.restitution as f64;
         mat.enabled = pair.props.disabled == 0 && pair.capped_step != step;
+        mat.wheel = ba.wheel || bb.wheel;
     }
 }
 
@@ -534,6 +535,7 @@ impl Contacts {
                 friction: 0.5,
                 restitution: 0.0,
                 enabled: true,
+                wheel: false,
             };
             let pair = self.pairs.entry(key(a, b)).or_insert_with(|| {
                 let mut p = new_pair(a, b, step, &mat);
