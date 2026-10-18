@@ -5,7 +5,7 @@ use crate::abi::*;
 use crate::backend::{Backend, BodyDesc, Motion, RapierBackend, Q, V3};
 use crate::shapes::{decompose, flatten, q, to_v3, v3, Shape};
 use crate::voxels::{ugrid, Cell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{c_char, c_void, CString};
 use std::sync::Mutex;
 
@@ -273,14 +273,86 @@ pub struct World {
     /// collides_with[layer] = bit mask of the layers it collides with (HkGroupFilter)
     collides_with: [u32; 32],
     gravity: V3,
+    /// Overlaps after the last step: (phantom shape, its body, the other body, the shape
+    /// key of the other body's child)
+    phantoms: HashSet<(u64, u64, u64, u32)>,
+    /// Havok's collision tolerance (HkWorld.CInfo): IsPenetratingShapeShape counts shapes
+    /// closer than this
+    pub tolerance: f64,
 }
 
 unsafe impl Send for World {}
+
+/// A phantom's enter or leave: (phantom shape, the other body, enter)
+type PhantomEvent = (u64, u64, bool);
 
 impl World {
     /// Whether the group filter lets bodies on these layers collide
     pub fn layers_collide(&self, a: u32, b: u32) -> bool {
         self.collides_with[(a & 0x1f) as usize] >> (b & 0x1f) & 1 != 0
+    }
+
+    /// The phantoms' enters and leaves since the last step. Havok's bounding volume
+    /// agent reports overlaps its group filter allows, system groups included, one for
+    /// each child of a container (a grid's block, a voxel cell), and only processes a pair
+    /// while one of its bodies is awake: a fixed phantom moved onto a sleeping body reports
+    /// nothing until that body wakes.
+    fn phantom_events(&mut self) -> Vec<PhantomEvent> {
+        let mut found = vec![];
+        self.backend.overlaps(&mut found);
+        let now: HashSet<_> = found
+            .into_iter()
+            .filter(|&(_, a, b, _)| unsafe {
+                let (a, b) = (&*(a as *const Body), &*(b as *const Body));
+                crate::queries::collides(self, a.filter_info, b.filter_info)
+            })
+            .collect();
+        let awake = |b: u64| {
+            let b = unsafe { &*(b as *const Body) };
+            b.motion() != Motion::Fixed && b.backend_id.is_some_and(|id| !self.backend.sleeping(id))
+        };
+        let mut events = vec![];
+        let mut next = HashSet::new();
+        for &t in self.phantoms.union(&now) {
+            let (p, a, o, _) = t;
+            let (was, is) = (self.phantoms.contains(&t), now.contains(&t));
+            let changed = was != is && (awake(a) || awake(o));
+            if was != is && debug() {
+                eprintln!(
+                    "[havok-shim] phantom {p:x}: {o:x} {is} awake {} {}",
+                    awake(a),
+                    awake(o)
+                );
+            }
+            if changed {
+                events.push((p, o, is));
+            }
+            // An unprocessed pair keeps its old state
+            if if changed { is } else { was } {
+                next.insert(t);
+            }
+        }
+        self.phantoms = next;
+        events
+    }
+
+    /// Leaves for the overlaps of a body leaving the world, as Havok's agent removal
+    fn end_phantoms_of(&mut self, b: u64) -> Vec<PhantomEvent> {
+        let (gone, kept) = self
+            .phantoms
+            .drain()
+            .partition::<Vec<_>, _>(|&(_, a, o, _)| a == b || o == b);
+        self.phantoms = kept.into_iter().collect();
+        gone.into_iter().map(|(p, _, o, _)| (p, o, false)).collect()
+    }
+}
+
+/// Calls the game's phantom handlers, outside the lock
+fn fire_phantoms(events: Vec<PhantomEvent>) {
+    for (p, other, enter) in events {
+        if let Some(cb) = crate::shapes::phantom_handler(p as *mut Shape, enter) {
+            cb(p as *mut c_void, other as *mut c_void);
+        }
     }
 }
 
@@ -684,17 +756,20 @@ pub extern "C" fn HkGroupFilter_GetNewSystemGroup(_f: *mut c_void) -> i32 {
 
 // ---- world ----
 
-/// HkWorld.CInfo is Pack=1; the solver settings sit at these offsets.
+/// HkWorld.CInfo is Pack=1; the collision tolerance and solver settings sit at these
+/// offsets.
+const CINFO_COLLISION_TOLERANCE: usize = 47;
 const CINFO_SOLVER_ITERATIONS: usize = 77;
 const CINFO_SOLVER_MICROSTEPS: usize = 81;
 
 #[no_mangle]
 pub extern "C" fn HkWorld_CreateCInfo(cinfo: *mut c_void, _exit_cb: *mut c_void) -> *mut c_void {
-    let (gravity, iterations) = unsafe {
+    let (gravity, iterations, tolerance) = unsafe {
         let g = (cinfo as *const Vector3).read_unaligned();
         let it = (cinfo.add(CINFO_SOLVER_ITERATIONS) as *const i32).read_unaligned();
         let micro = (cinfo.add(CINFO_SOLVER_MICROSTEPS) as *const i32).read_unaligned();
-        (v3(g), (it.max(1) * micro.max(1)) as usize)
+        let tol = (cinfo.add(CINFO_COLLISION_TOLERANCE) as *const f32).read_unaligned();
+        (v3(g), (it.max(1) * micro.max(1)) as usize, tol as f64)
     };
     eprintln!("[havok-shim] world: gravity {gravity:?}, {iterations} solver iterations");
     Box::into_raw(Box::new(World {
@@ -703,6 +778,8 @@ pub extern "C" fn HkWorld_CreateCInfo(cinfo: *mut c_void, _exit_cb: *mut c_void)
         bodies: vec![],
         collides_with: [u32::MAX; 32],
         gravity,
+        phantoms: HashSet::new(),
+        tolerance,
     })) as *mut c_void
 }
 
@@ -750,7 +827,7 @@ pub fn pose(e: *mut c_void) -> (V3, Q) {
 #[no_mangle]
 pub extern "C" fn HkWorld_RemoveEntity(w: *mut c_void, e: *mut c_void) {
     defer_in_step!(HkWorld_RemoveEntity(w, e));
-    let pairs = {
+    let (pairs, phantoms) = {
         let _g = lock();
         let (wd, b) = unsafe { (world(w), body(e)) };
         wd.remove(b);
@@ -758,9 +835,13 @@ pub extern "C" fn HkWorld_RemoveEntity(w: *mut c_void, e: *mut c_void) {
         b.world = std::ptr::null_mut();
         b.mem.world = std::ptr::null_mut();
         b.mem.island = std::ptr::null();
-        wd.contacts.end_pairs_of(e as *mut Body)
+        (
+            wd.contacts.end_pairs_of(e as *mut Body),
+            wd.end_phantoms_of(e as u64),
+        )
     };
     crate::contacts::end_collisions(pairs);
+    fire_phantoms(phantoms);
 }
 
 #[no_mangle]
@@ -784,7 +865,7 @@ pub extern "C" fn HkWorld_InitMtStep(w: *mut c_void, _queue: *mut c_void, dt: f3
         crate::voxels::request(shape, cells);
     }
     let mut activations = vec![];
-    let (jobs, broken) = {
+    let (jobs, broken, phantoms) = {
         let _g = lock();
         let wd = unsafe { world(w) };
         wd.sync_voxels();
@@ -861,7 +942,7 @@ pub extern "C" fn HkWorld_InitMtStep(w: *mut c_void, _queue: *mut c_void, dt: f3
             }
         }
         let broken = crate::constraints::after_step();
-        (jobs, broken)
+        (jobs, broken, wd.phantom_events())
     };
     jobs.break_off();
     {
@@ -872,6 +953,7 @@ pub extern "C" fn HkWorld_InitMtStep(w: *mut c_void, _queue: *mut c_void, dt: f3
     }
     // Changes the contact callbacks made inside the step
     run_deferred();
+    fire_phantoms(phantoms);
     for (b, active) in activations {
         let listeners = unsafe { (*b).activation.clone() };
         for l in listeners {

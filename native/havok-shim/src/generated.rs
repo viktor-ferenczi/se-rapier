@@ -131,16 +131,6 @@ pub extern "C" fn HkBvCompressedMeshShape_GetUserData(
     unsafe { std::mem::zeroed() }
 }
 #[no_mangle]
-pub extern "C" fn HkBvShape_GetChildShape(_instance: *mut c_void) -> *mut c_void {
-    stub("HkBvShape_GetChildShape");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkBvShape_GetBoundingVolumeShape(_instance: *mut c_void) -> *mut c_void {
-    stub("HkBvShape_GetBoundingVolumeShape");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
 pub extern "C" fn HkCapsuleShape_GetRadius(_instance: *mut c_void) -> f32 {
     stub("HkCapsuleShape_GetRadius");
     unsafe { std::mem::zeroed() }
@@ -2397,94 +2387,6 @@ pub extern "C" fn HkWorld_RemovePhysicsSystem(_world: *mut c_void, _system: *mut
     stub("HkWorld_RemovePhysicsSystem");
 }
 #[no_mangle]
-pub extern "C" fn HkWorld_GetPenetrationsShape(
-    _world: *mut c_void,
-    _bodyCollector: *mut c_void,
-    _shape: *mut c_void,
-    _translation: Vector3,
-    _rotation: Quaternion,
-    _filter: i32,
-    _buffer: *mut c_void,
-) {
-    stub("HkWorld_GetPenetrationsShape");
-}
-#[no_mangle]
-pub extern "C" fn HkWorld_GetPenetrationsBox(
-    _world: *mut c_void,
-    _bodyCollector: *mut c_void,
-    _halfExtents: Vector3,
-    _translation: Vector3,
-    _rotation: Quaternion,
-    _filter: i32,
-    _buffer: *mut c_void,
-) {
-    stub("HkWorld_GetPenetrationsBox");
-}
-#[no_mangle]
-pub extern "C" fn HkWorld_GetPenetrationsShapeShape(
-    _world: *mut c_void,
-    _bodyCollector: *mut c_void,
-    _shape1: *mut c_void,
-    _translation1: Vector3,
-    _rotation1: Quaternion,
-    _shape2: *mut c_void,
-    _translation2: Vector3,
-    _rotation2: Quaternion,
-    _buffer: *mut c_void,
-) {
-    stub("HkWorld_GetPenetrationsShapeShape");
-}
-#[no_mangle]
-pub extern "C" fn HkWorld_IsPenetratingShapeShape(
-    _world: *mut c_void,
-    _shape1: *mut c_void,
-    _translation1: Vector3,
-    _rotation1: Quaternion,
-    _shape2: *mut c_void,
-    _translation2: Vector3,
-    _rotation2: Quaternion,
-) -> i32 {
-    stub("HkWorld_IsPenetratingShapeShape");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkWorld_IsPenetratingShapeShapeTransform(
-    _world: *mut c_void,
-    _shape1: *mut c_void,
-    _transform1: Matrix,
-    _shape2: *mut c_void,
-    _transform2: Matrix,
-) -> i32 {
-    stub("HkWorld_IsPenetratingShapeShapeTransform");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkWorld_CastShape(
-    _world: *mut c_void,
-    _to: Vector3,
-    _shape: *mut c_void,
-    _transform: Matrix,
-    _filterLayer: i32,
-    _extraPenetration: f32,
-    _outResult: *mut c_void,
-) -> i32 {
-    stub("HkWorld_CastShape");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkWorld_CastShapeReturnPoint(
-    _world: *mut c_void,
-    _to: Vector3,
-    _shape: *mut c_void,
-    _transform: Matrix,
-    _filterLayer: i32,
-    _extraPenetration: f32,
-    _outPosition: *mut c_void,
-) -> i32 {
-    stub("HkWorld_CastShapeReturnPoint");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
 pub extern "C" fn HkWorld_CastShapeReturnContact(
     _world: *mut c_void,
     _to: Vector3,
@@ -2495,47 +2397,6 @@ pub extern "C" fn HkWorld_CastShapeReturnContact(
     _outPoint: *mut c_void,
 ) -> i32 {
     stub("HkWorld_CastShapeReturnContact");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkWorld_CastShapeReturnContactData(
-    _world: *mut c_void,
-    _to: Vector3,
-    _shape: *mut c_void,
-    _transform: Matrix,
-    _collisionFilterInfo: u32,
-    _extraPenetration: f32,
-    _outPosition: *mut c_void,
-    _outNormal: *mut c_void,
-    _outDistance: *mut c_void,
-) -> i32 {
-    stub("HkWorld_CastShapeReturnContactData");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkWorld_CastShapeReturnContactBodyData(
-    _world: *mut c_void,
-    _to: Vector3,
-    _shape: *mut c_void,
-    _transform: Matrix,
-    _collisionFilterInfo: u32,
-    _extraPenetration: f32,
-    _hitInfo: *mut c_void,
-) -> i32 {
-    stub("HkWorld_CastShapeReturnContactBodyData");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkWorld_CastShapeReturnContactBodyDatas(
-    _world: *mut c_void,
-    _to: Vector3,
-    _shape: *mut c_void,
-    _transform: Matrix,
-    _collisionFilterInfo: u32,
-    _extraPenetration: f32,
-    _buffer: *mut c_void,
-) -> i32 {
-    stub("HkWorld_CastShapeReturnContactBodyDatas");
     unsafe { std::mem::zeroed() }
 }
 #[no_mangle]

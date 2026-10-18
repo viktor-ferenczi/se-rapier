@@ -59,8 +59,17 @@ pub enum Kind {
     },
     /// Keen's HkGridShape (grid.rs)
     Grid(Box<crate::grid::GridData>),
+    /// A bounding volume shape around its child. A phantom callback child turns the
+    /// bounding volume into a sensor.
     Bv {
+        bv: *mut Shape,
         child: *mut Shape,
+    },
+    /// HkPhantomCallbackShape: enter and leave callbacks for bodies overlapping the
+    /// bounding volume of the Bv shape it is the child of
+    Phantom {
+        enter: Option<PhantomHandler>,
+        leave: Option<PhantomHandler>,
     },
     StaticCompound {
         instances: Vec<(*mut Shape, Matrix)>,
@@ -71,11 +80,10 @@ pub enum Kind {
     },
     /// Keen's HkUniformGridShape of voxel cells (voxels.rs)
     UniformGrid(Box<std::sync::Mutex<crate::voxels::UGrid>>),
-    /// Shapes the shim gives no collision yet: phantoms
-    Empty {
-        htype: i32,
-    },
 }
+
+/// The game's phantom handler: (phantom callback shape, rigid body)
+pub type PhantomHandler = extern "C" fn(*mut c_void, *mut c_void);
 
 pub struct Shape {
     pub kind: Kind,
@@ -143,7 +151,7 @@ pub fn shape_type(s: &Shape) -> i32 {
         Kind::Bv { .. } => ty::BV,
         Kind::StaticCompound { .. } => ty::STATIC_COMPOUND,
         Kind::Mesh { .. } => ty::BV_COMPRESSED_MESH,
-        Kind::Empty { htype } => *htype,
+        Kind::Phantom { .. } => ty::PHANTOM_CALLBACK,
     }
 }
 
@@ -165,6 +173,7 @@ fn flatten_key(p: *mut Shape, pos: V3, rot: Q, key: u32, root: bool, out: &mut V
         radius: s.radius,
         key,
         geom,
+        sensor: 0,
     };
     // Children of the root container get their own key; deeper levels keep the root's.
     let child_key = |k: u32| if root { k } else { key };
@@ -179,6 +188,7 @@ fn flatten_key(p: *mut Shape, pos: V3, rot: Q, key: u32, root: bool, out: &mut V
             radius: 0.0,
             key,
             geom: Geom::Sphere { radius: s.radius },
+            sensor: 0,
         }),
         Kind::Capsule { a, b } => out.push(Prim {
             pos,
@@ -190,6 +200,7 @@ fn flatten_key(p: *mut Shape, pos: V3, rot: Q, key: u32, root: bool, out: &mut V
                 b: *b,
                 radius: s.radius,
             },
+            sensor: 0,
         }),
         Kind::Cylinder { a, b, cyl_radius } => out.push(prim(Geom::Cylinder {
             a: *a,
@@ -211,13 +222,22 @@ fn flatten_key(p: *mut Shape, pos: V3, rot: Q, key: u32, root: bool, out: &mut V
                 vertices: vertices.clone(),
                 triangles: triangles.clone(),
             },
+            sensor: 0,
         }),
         // Pass-through wrappers keep the key of what they wrap
         Kind::Translate { child, t } => flatten_key(*child, pos + rot * *t, rot, key, root, out),
         Kind::Transform { child, t, q, .. } => {
             flatten_key(*child, pos + rot * *t, rot * *q, key, root, out)
         }
-        Kind::Bv { child } => flatten_key(*child, pos, rot, key, root, out),
+        // The bounding volume of a phantom becomes a sensor reporting to the phantom
+        Kind::Bv { bv, child } if is_phantom(*child) => {
+            let from = out.len();
+            flatten_key(*bv, pos, rot, key, root, out);
+            for p in &mut out[from..] {
+                p.sensor = *child as u64;
+            }
+        }
+        Kind::Bv { child, .. } => flatten_key(*child, pos, rot, key, root, out),
         Kind::List { children } => children
             .iter()
             .enumerate()
@@ -236,7 +256,25 @@ fn flatten_key(p: *mut Shape, pos: V3, rot: Q, key: u32, root: bool, out: &mut V
             }
         }
         // Voxel cells become colliders of their own, see World::sync_voxels
-        Kind::UniformGrid(_) | Kind::Empty { .. } => {}
+        Kind::UniformGrid(_) | Kind::Phantom { .. } => {}
+    }
+}
+
+fn is_phantom(p: *mut Shape) -> bool {
+    !p.is_null() && matches!(unsafe { &(*p).kind }, Kind::Phantom { .. })
+}
+
+/// The phantom's enter (or leave) callback
+pub fn phantom_handler(p: *mut Shape, enter: bool) -> Option<PhantomHandler> {
+    match unsafe { &(*p).kind } {
+        Kind::Phantom { enter: e, leave: l } => {
+            if enter {
+                *e
+            } else {
+                *l
+            }
+        }
+        _ => None,
     }
 }
 
@@ -245,7 +283,7 @@ fn children(s: &Shape) -> Vec<*mut Shape> {
     match &s.kind {
         Kind::List { children } => children.clone(),
         Kind::StaticCompound { instances } => instances.iter().map(|i| i.0).collect(),
-        Kind::Translate { child, .. } | Kind::Transform { child, .. } | Kind::Bv { child } => {
+        Kind::Translate { child, .. } | Kind::Transform { child, .. } | Kind::Bv { child, .. } => {
             vec![*child]
         }
         _ => vec![],
@@ -465,13 +503,30 @@ pub extern "C" fn HkListShape_GetChildByIndex(p: *mut c_void, i: i32) -> *mut c_
 }
 
 #[no_mangle]
-pub extern "C" fn HkBvShape_Create(_bv: *mut c_void, child: *mut c_void) -> *mut c_void {
+pub extern "C" fn HkBvShape_Create(bv: *mut c_void, child: *mut c_void) -> *mut c_void {
     new_shape(
         Kind::Bv {
+            bv: bv as *mut Shape,
             child: child as *mut Shape,
         },
         0.0,
     )
+}
+
+#[no_mangle]
+pub extern "C" fn HkBvShape_GetChildShape(p: *mut c_void) -> *mut c_void {
+    match unsafe { &shape(p).kind } {
+        Kind::Bv { child, .. } => *child as *mut c_void,
+        _ => std::ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn HkBvShape_GetBoundingVolumeShape(p: *mut c_void) -> *mut c_void {
+    match unsafe { &shape(p).kind } {
+        Kind::Bv { bv, .. } => *bv as *mut c_void,
+        _ => std::ptr::null_mut(),
+    }
 }
 
 #[no_mangle]
@@ -535,16 +590,11 @@ pub extern "C" fn HkBvCompressedMeshShape_CreateUnsafe(
 
 #[no_mangle]
 pub extern "C" fn HkPhantomCallbackShape_Create(
-    _enter: *mut c_void,
-    _leave: *mut c_void,
+    enter: Option<PhantomHandler>,
+    leave: Option<PhantomHandler>,
     _delete: *mut c_void,
 ) -> *mut c_void {
-    new_shape(
-        Kind::Empty {
-            htype: ty::PHANTOM_CALLBACK,
-        },
-        0.0,
-    )
+    new_shape(Kind::Phantom { enter, leave }, 0.0)
 }
 
 // ---- queries ----

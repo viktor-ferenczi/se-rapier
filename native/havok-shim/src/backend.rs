@@ -49,6 +49,8 @@ pub struct Prim {
     /// Shape key of the root container's child this comes from (contact events)
     pub key: u32,
     pub geom: Geom,
+    /// Non-zero: a sensor reporting overlaps to this phantom (its shape address)
+    pub sensor: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -142,6 +144,8 @@ pub struct PairContacts {
 /// A ray cast's hit: the body (its `user` value), the shape key of the primitive hit,
 /// where, the surface normal there, and the fraction of the ray to it
 #[derive(Clone, Copy, Debug)]
+/// A ray or shape cast hit: the body (its `user` value), the shape key, the contact point,
+/// the hit surface's normal and the fraction of the way
 pub struct RayHit {
     pub user: u64,
     pub key: u32,
@@ -260,6 +264,29 @@ pub trait Backend: Send {
     /// (voxel cells)
     fn add_part(&mut self, id: u64, prim: &Prim) -> Option<u64>;
     fn remove_part(&mut self, part: u64);
+    /// What overlaps each sensor: (phantom, the sensor body's `user`, the other body's
+    /// `user`, the shape key of the other body's child), once each
+    fn overlaps(&self, out: &mut Vec<(u64, u64, u64, u32)>);
+    /// The non-sensor colliders a shape at `pos`/`rot` overlaps, whose body passes `keep`:
+    /// (body `user`, shape key) per overlapping child, grouped by body
+    fn overlap(
+        &self,
+        prims: &[Prim],
+        pos: V3,
+        rot: Q,
+        keep: &dyn Fn(u64) -> bool,
+    ) -> Vec<(u64, u32)>;
+    /// Sweeps a shape from `pos`/`rot` to `to` (translation only): the hits, nearest first
+    /// (only the nearest unless `all`), on non-sensor colliders whose body passes `keep`
+    fn cast_shape(
+        &self,
+        prims: &[Prim],
+        pos: V3,
+        rot: Q,
+        to: V3,
+        all: bool,
+        keep: &dyn Fn(u64) -> bool,
+    ) -> Vec<RayHit>;
 }
 
 struct BodyEntry {
@@ -275,6 +302,8 @@ struct BodyEntry {
 struct ColliderInfo {
     user: u64,
     keys: Vec<u32>,
+    /// The phantom a sensor reports to, 0 for solid colliders
+    phantom: u64,
 }
 
 impl ColliderInfo {
@@ -300,6 +329,88 @@ fn ray_child(c: &Collider, ray: &Ray, toi: f64) -> u32 {
         })
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map_or(0, |(i, _)| i as u32)
+}
+
+/// A query shape made of primitives: the single one at its own pose, or a compound
+fn query_shape(prims: &[Prim]) -> Option<(Pose, SharedShape)> {
+    let mut parts: Vec<(Pose, SharedShape)> = prims
+        .iter()
+        .filter_map(RapierBackend::collider)
+        .map(|c| (c.position, c.shape))
+        .collect();
+    match parts.len() {
+        0 => None,
+        1 => parts.pop(),
+        _ => Some((Pose::IDENTITY, SharedShape::compound(parts))),
+    }
+}
+
+/// Keys of the shape primitives in `b` (at `pb`) that the shape `a` (at `pa`) overlaps or
+/// comes closer to than `tolerance`, all of them or only the first. Shape against shape
+/// queries: no world involved.
+pub fn prims_overlap(
+    a: &[Prim],
+    pa: (V3, Q),
+    b: &[Prim],
+    pb: (V3, Q),
+    tolerance: f64,
+    first: bool,
+) -> Vec<u32> {
+    let Some((local, shape)) = query_shape(a) else {
+        return vec![];
+    };
+    let qa = Pose::from_parts(pa.0, pa.1) * local;
+    let aabb = shape.compute_aabb(&qa);
+    let pb = Pose::from_parts(pb.0, pb.1);
+    let mut keys = vec![];
+    for p in b {
+        // Building a block's hull costs more than the test: cull by a bounding sphere first
+        let (c, r) = prim_sphere(p);
+        let c = pb * c;
+        if aabb.distance_to_local_point(c, true) > r + tolerance {
+            continue;
+        }
+        let Some(cb) = RapierBackend::collider(p) else {
+            continue;
+        };
+        let at = pb * cb.position;
+        let hit = if tolerance > 0.0 {
+            rapier3d_f64::parry::query::distance(&qa, &*shape, &at, &*cb.shape)
+                .is_ok_and(|d| d.distance < tolerance)
+        } else {
+            rapier3d_f64::parry::query::intersection_test(&qa, &*shape, &at, &*cb.shape)
+                .is_ok_and(|h| h.intersecting)
+        };
+        if hit {
+            keys.push(p.key);
+            if first {
+                break;
+            }
+        }
+    }
+    keys.dedup();
+    keys
+}
+
+/// A sphere around a primitive, in the space of its body
+fn prim_sphere(p: &Prim) -> (V3, f64) {
+    let around = |pts: &[V3]| {
+        let c = pts.iter().copied().sum::<V3>() / pts.len().max(1) as f64;
+        let r = pts.iter().map(|x| (*x - c).length()).fold(0.0, f64::max);
+        (c, r)
+    };
+    let (c, r) = match &p.geom {
+        Geom::Box { half } => (V3::ZERO, half.length()),
+        Geom::Sphere { radius } => (V3::ZERO, *radius),
+        Geom::Capsule { a, b, radius } => ((*a + *b) / 2.0, (*b - *a).length() / 2.0 + radius),
+        Geom::Cylinder { a, b, radius } => {
+            let h = (*b - *a).length() / 2.0;
+            ((*a + *b) / 2.0, (h * h + radius * radius).sqrt())
+        }
+        Geom::Convex { points } => around(points),
+        Geom::Mesh { vertices, .. } => around(vertices),
+    };
+    (p.pos + p.rot * c, r + p.radius)
 }
 
 /// Identifies a contact point by the subshapes and features in contact
@@ -791,9 +902,11 @@ impl Backend for RapierBackend {
         let mut parts = vec![];
         let mut part_keys = vec![];
         let mut singles = vec![];
+        let mut sensors = vec![];
         for p in &d.prims {
             if let Some(c) = Self::collider(p) {
                 match p.geom {
+                    _ if p.sensor != 0 => sensors.push((c, p.key, p.sensor)),
                     Geom::Mesh { .. } => singles.push((c, vec![p.key])),
                     _ => {
                         parts.push((c.position, c.shape));
@@ -819,8 +932,29 @@ impl Backend for RapierBackend {
                 .w
                 .colliders
                 .insert_with_parent(c, handle, &mut self.w.bodies);
-            self.colliders
-                .insert(h, ColliderInfo { user: d.user, keys });
+            self.colliders.insert(
+                h,
+                ColliderInfo {
+                    user: d.user,
+                    keys,
+                    phantom: 0,
+                },
+            );
+        }
+        for (c, key, phantom) in sensors {
+            let c = c.density(0.0).sensor(true).collision_groups(groups);
+            let h = self
+                .w
+                .colliders
+                .insert_with_parent(c, handle, &mut self.w.bodies);
+            self.colliders.insert(
+                h,
+                ColliderInfo {
+                    user: d.user,
+                    keys: vec![key],
+                    phantom,
+                },
+            );
         }
         let id = self.next;
         self.next += 1;
@@ -1220,12 +1354,171 @@ impl Backend for RapierBackend {
             ColliderInfo {
                 user,
                 keys: vec![prim.key],
+                phantom: 0,
             },
         );
         let part = self.next;
         self.next += 1;
         self.parts.insert(part, h);
         Some(part)
+    }
+
+    fn overlaps(&self, out: &mut Vec<(u64, u64, u64, u32)>) {
+        let from = out.len();
+        for (h, info) in &self.colliders {
+            if info.phantom == 0 {
+                continue;
+            }
+            let Some(sensor) = self.w.colliders.get(*h) else {
+                continue;
+            };
+            for (c1, c2, touching) in self.w.narrow_phase.intersection_pairs_with(*h) {
+                let other = if c1 == *h { c2 } else { c1 };
+                let (Some(o), Some(oc), true) = (
+                    self.colliders.get(&other),
+                    self.w.colliders.get(other),
+                    touching,
+                ) else {
+                    continue;
+                };
+                if o.user == info.user {
+                    continue;
+                }
+                let Some(compound) = oc.shape().as_compound() else {
+                    out.push((info.phantom, info.user, o.user, o.key(0)));
+                    continue;
+                };
+                // Havok reports each child of a container on its own
+                let rel = oc.position().inv_mul(sensor.position());
+                let aabb = sensor.shape().compute_aabb(&rel);
+                for i in compound.bvh().intersect_aabb(&aabb) {
+                    let (cp, cs) = &compound.shapes()[i as usize];
+                    let hit = rapier3d_f64::parry::query::intersection_test(
+                        &rel,
+                        sensor.shape(),
+                        cp,
+                        &**cs,
+                    )
+                    .is_ok_and(|h| h.intersecting);
+                    if hit {
+                        out.push((info.phantom, info.user, o.user, o.key(i)));
+                    }
+                }
+            }
+        }
+        out[from..].sort_unstable();
+        out.dedup();
+    }
+
+    fn overlap(
+        &self,
+        prims: &[Prim],
+        pos: V3,
+        rot: Q,
+        keep: &dyn Fn(u64) -> bool,
+    ) -> Vec<(u64, u32)> {
+        let Some((local, shape)) = query_shape(prims) else {
+            return vec![];
+        };
+        let qpos = Pose::from_parts(pos, rot) * local;
+        let wanted =
+            |h: ColliderHandle, _: &Collider| self.colliders.get(&h).is_some_and(|i| keep(i.user));
+        let filter = QueryFilter::default().exclude_sensors().predicate(&wanted);
+        let mut out = vec![];
+        for (h, c) in self.w.intersect_shape(qpos, &*shape, filter) {
+            let Some(info) = self.colliders.get(&h) else {
+                continue;
+            };
+            let Some(compound) = c.shape().as_compound() else {
+                out.push((info.user, info.key(0)));
+                continue;
+            };
+            // The children of a grid's compound the shape overlaps
+            let rel = c.position().inv_mul(&qpos);
+            let aabb = shape.compute_aabb(&rel);
+            for i in compound.bvh().intersect_aabb(&aabb) {
+                let (cp, cs) = &compound.shapes()[i as usize];
+                let hit = rapier3d_f64::parry::query::intersection_test(&rel, &*shape, cp, &**cs)
+                    .is_ok_and(|h| h.intersecting);
+                if hit {
+                    out.push((info.user, info.key(i)));
+                }
+            }
+        }
+        out.sort_by_key(|x| x.0);
+        out.dedup();
+        out
+    }
+
+    fn cast_shape(
+        &self,
+        prims: &[Prim],
+        pos: V3,
+        rot: Q,
+        to: V3,
+        all: bool,
+        keep: &dyn Fn(u64) -> bool,
+    ) -> Vec<RayHit> {
+        let Some((local, shape)) = query_shape(prims) else {
+            return vec![];
+        };
+        let start = Pose::from_parts(pos, rot) * local;
+        let vel = to - pos;
+        let end = Pose::from_parts(start.translation + vel, start.rotation);
+        let swept = shape.compute_aabb(&start).merged(&shape.compute_aabb(&end));
+        let wanted =
+            |h: ColliderHandle, _: &Collider| self.colliders.get(&h).is_some_and(|i| keep(i.user));
+        let filter = QueryFilter::default().exclude_sensors().predicate(&wanted);
+        // A cast starting in a body and moving out of it hits nothing, as Havok's does
+        let opts = ShapeCastOptions {
+            max_time_of_impact: 1.0,
+            target_distance: 0.0,
+            stop_at_penetration: false,
+            compute_impact_geometry_on_penetration: true,
+        };
+        // The first hit of the cast on one shape placed at `at`
+        let cast = |at: &Pose, s: &dyn Shape| {
+            rapier3d_f64::parry::query::cast_shapes(&start, vel, &*shape, at, V3::ZERO, s, opts)
+                .ok()
+                .flatten()
+                .map(|h| (h.time_of_impact, *at * h.witness2, at.rotation * h.normal2))
+        };
+        // Havok reports a hit for each child of a container the cast passes through
+        let mut hits = vec![];
+        for (h, c) in self.w.intersect_aabb_conservative(swept, filter) {
+            let Some(info) = self.colliders.get(&h) else {
+                continue;
+            };
+            let found: Vec<(u32, (f64, V3, V3))> = match c.shape().as_compound() {
+                None => cast(c.position(), c.shape())
+                    .map(|x| (0, x))
+                    .into_iter()
+                    .collect(),
+                Some(compound) => {
+                    let local_swept = swept.transform_by(&c.position().inverse());
+                    compound
+                        .bvh()
+                        .intersect_aabb(&local_swept)
+                        .filter_map(|i| {
+                            let (cp, cs) = &compound.shapes()[i as usize];
+                            cast(&(*c.position() * *cp), &**cs).map(|x| (i, x))
+                        })
+                        .collect()
+                }
+            };
+            hits.extend(found.into_iter().map(|(i, (toi, pos, normal))| RayHit {
+                user: info.user,
+                key: info.key(i),
+                pos,
+                normal,
+                fraction: toi,
+            }));
+        }
+        hits.sort_by(|a, b| a.fraction.total_cmp(&b.fraction));
+        if !all {
+            hits.truncate(1);
+        }
+        hits
     }
 
     fn remove_part(&mut self, part: u64) {

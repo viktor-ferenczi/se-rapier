@@ -106,14 +106,19 @@ version string (`<crate version>-dev` for local builds).
 Works: model collision loading, world creation with the game's solver settings
 (iterations times microsteps become Rapier solver iterations), rigid bodies with their
 shapes, mass properties, gravity actions and collision layers, the multithreaded step
-entry points, fixed and hinge joints with velocity motors, custom wheels (suspension,
-steering, axle friction, the parking brake's angle lock), constraint listeners, voxel
-collision, contact events and collision damage with the impulse cap at the break-off
-limit, the character controller, the ragdoll, and sleeping (deactivation) with the
-activation listeners. Run through the SE1-0172 `havok_bench` (scenes built the way the
-game builds them, through the C ABI), it reproduces the standalone Rapier results.
+entry points, fixed, hinge, limited hinge (rotor) and prismatic joints with velocity
+motors, breakable and malleable constraints, custom wheels (suspension, steering, axle
+friction, the parking brake's angle lock), constraint listeners, voxel collision,
+contact events and collision damage with the impulse cap at the break-off limit, the
+character controller, the ragdoll, sleeping (deactivation) with the activation
+listeners, ray casts, shape casts, penetration queries and phantom callback shapes
+(connectors, merge blocks, gravity generators: an enter and a leave per child of a
+container, as Havok reports them). Run through the SE1-0172 `havok_bench` (scenes built
+the way the game builds them, through the C ABI), it reproduces the standalone Rapier
+results; the ABI bench compares it with the real Havok.
 
-Stubbed: ray casts and penetration queries (nothing is ever hit), phantoms (no
-triggers), malleable and other constraint types, ragdoll joint limits, and
-every function in `generated.rs`. Convex transform shapes ignore their scale, which is
-1 in every vanilla model.
+Stubbed: the phantom objects (`HkSimpleShapePhantom`, `HkpAabbPhantom`; only a
+character proxy the game doesn't use takes one), the shape cast that returns a native
+contact point, MOPP shape queries, ragdoll joint limits, and every function in
+`generated.rs`. Convex transform shapes ignore their scale, which is 1 in every vanilla
+model.
