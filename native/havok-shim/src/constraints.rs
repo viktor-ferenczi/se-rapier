@@ -369,6 +369,13 @@ fn attach(c: &mut Constraint) {
     if let (Some(a), Some(b)) = (a, b) {
         let j = desc(c, d);
         c.joint = unsafe { (*c.world).backend.add_joint(a, b, &j) };
+        if crate::abi::debug() {
+            let (pa, pb) = (crate::world::pose(c.a).0, crate::world::pose(c.b).0);
+            eprintln!(
+                "[havok-shim] constraint {:p}: {:?} {:p} at {pa:.2?} to {:p} at {pb:.2?}, frames {:.2?} {:.2?}",
+                c as *const Constraint, j.kind, c.a, c.b, j.f1.0, j.f2.0
+            );
+        }
     }
 }
 
