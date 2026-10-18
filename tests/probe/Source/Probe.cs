@@ -3,10 +3,13 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using HarmonyLib;
+using Sandbox.Common.ObjectBuilders;
 using Sandbox.Engine.Voxels;
 using Sandbox.Game;
 using Sandbox.Game.Entities;
+using Sandbox.Game.Entities.Blocks;
 using Sandbox.Game.Entities.Character;
+using Sandbox.Game.Entities.Cube;
 using Sandbox.Game.Entities.Planet;
 using Sandbox.Game.World;
 using Sandbox.ModAPI;
@@ -323,6 +326,8 @@ public static class Scenarios
             "grid_slide" => new GridSlide(),
             "char_ramp" => new CharRamp(),
             "wake" => new Wake(),
+            _ when name.StartsWith("rover") => new Rover(name),
+            "respawnrover" => new Rover(name, "RespawnRover"),
             _ when name.StartsWith("in_") => new Inside(name),
             _ when name.StartsWith("ramp") => new Ramp(double.Parse(name.Substring(4))),
             _ => null,
@@ -543,6 +548,304 @@ public static class Scenarios
             base.Cleanup();
             item?.Close();
             asteroid?.Close();
+        }
+    }
+
+    // A large grid rover: a 3x1x5 armor chassis with a battery and four 1x1 suspensions
+    // with their wheels, set down on the terrain. It settles (4 s), drives forward (6 s),
+    // turns while driving (4 s), then brakes (4 s), through the grid's wheel system as a
+    // cockpit would. Logs the speed, the distance and the heading at each
+    // phase change.
+    // rover_<power>_<speed limit in km/h>[_<friction>] sets the suspensions' power (0 to
+    // 1, default 0.6), speed limit (default 180) and friction (0 to 1, default 0.5).
+    private class Rover : Scenario
+    {
+        private readonly float power = 0.6f,
+            speedLimit = 180,
+            friction = 0.5f;
+
+        /// A prefab to spawn instead of the built rover (its own power and settings)
+        private readonly string prefab;
+        private readonly List<MyCubeGrid> spawned = new();
+        private bool ready;
+
+        public Rover(string name, string prefab = null)
+        {
+            this.prefab = prefab;
+            var parts = name.Split('_');
+            if (parts.Length >= 3)
+                (power, speedLimit) = (float.Parse(parts[1]), float.Parse(parts[2]));
+            if (parts.Length >= 4)
+                friction = float.Parse(parts[3]);
+        }
+
+        protected override double Duration => 18;
+        private string phase = "";
+        private Vector3D forward,
+            spot;
+
+        protected override MyEntity Tracked => Grids.Count > 0 ? Grids[0] : null;
+
+        protected override Vector3D Pos(MyEntity e) => e == null ? spot : base.Pos(e);
+
+        protected override void Setup()
+        {
+            forward = Vector3D.Cross(Tangent, Up);
+            spot = FlatSpot();
+            if (prefab != null)
+            {
+                var callbacks = new Stack<Action>();
+                callbacks.Push(() => ready = true);
+                MyPrefabManager.Static.SpawnPrefab(
+                    spawned,
+                    prefab,
+                    spot + Up * 3,
+                    forward,
+                    Up,
+                    callbacks: callbacks
+                );
+                return;
+            }
+            ready = true;
+            var ob = new MyObjectBuilder_CubeGrid
+            {
+                GridSizeEnum = MyCubeSize.Large,
+                PersistentFlags =
+                    MyPersistentEntityFlags2.InScene | MyPersistentEntityFlags2.CastShadows,
+                DisplayName = "Probe" + Name,
+            };
+            for (var x = -1; x <= 1; x++)
+            for (var z = -2; z <= 2; z++)
+                ob.CubeBlocks.Add(
+                    new MyObjectBuilder_CubeBlock
+                    {
+                        SubtypeName = "LargeBlockArmorBlock",
+                        Min = new SerializableVector3I(x, 0, z),
+                    }
+                );
+            ob.CubeBlocks.Add(
+                new MyObjectBuilder_BatteryBlock
+                {
+                    SubtypeName = "LargeBlockBatteryBlock",
+                    Min = new SerializableVector3I(0, 1, 0),
+                    CurrentStoredPower = 3f,
+                    Enabled = true,
+                }
+            );
+            // A suspension's Up is its axle, its Forward the suspension travel
+            foreach (var side in new[] { -1, 1 })
+            foreach (var z in new[] { -2, 2 })
+                ob.CubeBlocks.Add(
+                    new MyObjectBuilder_MotorSuspension
+                    {
+                        SubtypeName = "Suspension1x1",
+                        Min = new SerializableVector3I(side > 0 ? 2 : -3, 0, z),
+                        BlockOrientation = new SerializableBlockOrientation(
+                            Base6Directions.Direction.Down,
+                            side > 0
+                                ? Base6Directions.Direction.Right
+                                : Base6Directions.Direction.Left
+                        ),
+                        Enabled = true,
+                        // Along the suspension's Forward (down): the wheels reach 1 m
+                        // below the chassis center, so it rides on them
+                        Height = 1f,
+                        Power = power,
+                        PowerNew = power,
+                        SpeedLimit = speedLimit,
+                        FrictionNew = friction,
+                    }
+                );
+            // The wheels hang 0.46 m above the chassis center (the suspensions' default
+            // height) and 10.8 m to its sides, 5 m forward and back; their radius is 1.25 m
+            ob.PositionAndOrientation = new MyPositionAndOrientation(spot + Up * 1.5, forward, Up);
+            MyAPIGateway.Entities.RemapObjectBuilder(ob);
+            var grid = (MyCubeGrid)MyEntities.CreateFromObjectBuilderAndAdd(ob, false);
+            Grids.Add(grid);
+            var attach = AccessTools.Method(
+                typeof(MyMechanicalConnectionBlockBase),
+                "CreateTopPartAndAttach"
+            );
+            foreach (var s in grid.GetFatBlocks().OfType<MyMotorSuspension>())
+                attach.Invoke(
+                    s,
+                    new object[]
+                    {
+                        MySession.Static.LocalPlayerId,
+                        MyMechanicalConnectionBlockBase.MyTopBlockSize.Normal,
+                        true,
+                    }
+                );
+        }
+
+        /// The terrain height (along Up, relative to the spot) under a point
+        private double Ground(Vector3D p)
+        {
+            var q = p + Up * 50;
+            return Vector3D.Dot(Planet.GetClosestSurfacePointGlobal(ref q) - Surface, Up);
+        }
+
+        /// The point nearest to the spot where the terrain under the chassis and the four
+        /// wheels is level within 1 m, at the terrain's highest point there
+        private Vector3D FlatSpot()
+        {
+            for (var r = 0; r <= 400; r += 20)
+            for (var i = -r; i <= r; i += 20)
+            for (var j = -r; j <= r; j += 20)
+            {
+                if (Math.Max(Math.Abs(i), Math.Abs(j)) != r)
+                    continue;
+                var c = Surface + Tangent * i + forward * j;
+                var heights = new[] { Ground(c) };
+                var side = Vector3D.Cross(forward, Up);
+                heights = heights
+                    .Concat(
+                        from x in new[] { -10.8, 10.8 }
+                        from z in new[] { -5.0, 5.0 }
+                        select Ground(c + side * x + forward * z)
+                    )
+                    .ToArray();
+                if (heights.Max() - heights.Min() < 1)
+                {
+                    Plugin.Log(
+                        $"{Name}: flat spot {i} m along, {j} m across, level within {heights.Max() - heights.Min():F2} m"
+                    );
+                    return c + Up * (heights.Max() - Vector3D.Dot(c - Surface, Up));
+                }
+            }
+            Plugin.Log($"{Name}: no flat spot, using the scenario's");
+            return Surface;
+        }
+
+        private static readonly System.Reflection.PropertyInfo ShouldBrake = AccessTools.Property(
+            typeof(MyMotorSuspension),
+            "ShouldBrake"
+        );
+
+        private void Phase(string name, double t)
+        {
+            if (phase == name)
+                return;
+            foreach (var s in Grids[0].GetFatBlocks().OfType<MyMotorSuspension>())
+                Plugin.Log(
+                    $"{Name} t {t:F2}: wheel spin {s.TopGrid?.Physics?.AngularVelocity.Length() ?? -1:F2} mass {s.TopGrid?.Physics?.Mass ?? -1:F0} friction {s.TopGrid?.Physics?.RigidBody?.Friction ?? -1:F2} speed {s.TopGrid?.Physics?.LinearVelocity.Length() ?? -1:F2} propulsion {s.Propulsion} power {s.Power:F2} brake {ShouldBrake.GetValue(s)} wheel system {Grids[0].GridSystems.WheelSystem.AngularVelocity}"
+                );
+            phase = name;
+            var g = Grids[0];
+            var heading = Vector3D.Dot(g.WorldMatrix.Forward, forward);
+            var side = Vector3D.Dot(g.WorldMatrix.Forward, Tangent);
+            var yaw = Math.Atan2(side, heading) * 180 / Math.PI;
+            var suspensions = g.GetFatBlocks().OfType<MyMotorSuspension>().ToList();
+            var wheels = suspensions.Count(s => s.TopGrid != null);
+            var working = suspensions.Count(s => s.IsWorking);
+            var battery = g.GetFatBlocks()
+                .OfType<Sandbox.Game.Entities.MyBatteryBlock>()
+                .FirstOrDefault();
+            Plugin.Log(
+                $"{Name} t {t:F2} {name}: up {Vector3D.Dot(g.WorldMatrix.Up, Up):F2} speed {g.Physics?.LinearVelocity.Length() ?? -1:F3} moved {Vector3D.Reject(g.PositionComp.GetPosition() - spot, Up).Length():F2} yaw {yaw:F1} height {Height(g):F3} wheels {wheels} working {working} battery {battery?.IsWorking} {battery?.CurrentStoredPower:F2}"
+            );
+        }
+
+        private bool logged;
+        private double nextSpin;
+
+        protected override void Step(double t)
+        {
+            if (Grids.Count == 0)
+            {
+                if (!ready)
+                    return;
+                // The prefab's grid with the suspensions
+                Grids.Add(
+                    spawned
+                        .OrderByDescending(g =>
+                            g.GetFatBlocks().OfType<MyMotorSuspension>().Count()
+                        )
+                        .First()
+                );
+                Grids.AddRange(spawned.Where(g => g != Grids[0]));
+                // The prefab's frame isn't its grid's: turn the whole rover so the chassis
+                // stands upright, facing `forward`, 1 m above the spot
+                var main = Grids[0].WorldMatrix;
+                var target = MatrixD.CreateWorld(spot + Up * 3, forward, Up);
+                var delta = MatrixD.Invert(main) * target;
+                foreach (var g in spawned)
+                {
+                    g.Physics?.ClearSpeed();
+                    g.WorldMatrix = g.WorldMatrix * delta;
+                }
+                Plugin.Log($"{Name}: spawned {spawned.Count} grids at t {t:F2}");
+            }
+            if (!logged && t > 0.05)
+            {
+                logged = true;
+                ResetStart(Pos(Grids[0]));
+                // A cockpit sets each wheel's propulsion and steering direction when a
+                // player takes control (MyGridWheelSystem.InitControl); the built rover has
+                // none and drives along its grid's Forward
+                MyEntity controller =
+                    Grids[0]
+                        .GetFatBlocks()
+                        .OfType<Sandbox.Game.Entities.MyShipController>()
+                        .FirstOrDefault()
+                    ?? (MyEntity)Grids[0];
+                foreach (var s in Grids[0].GetFatBlocks().OfType<MyMotorSuspension>())
+                    s.InitControl(controller);
+                var g = Grids[0];
+                var inv = g.PositionComp.WorldMatrixNormalizedInv;
+                foreach (var s in g.GetFatBlocks().OfType<MyMotorSuspension>())
+                {
+                    var top = s.TopGrid;
+                    Plugin.Log(
+                        $"{Name}: suspension at {Vector3D.Transform(s.WorldMatrix.Translation, inv):F2} up {Vector3D.TransformNormal(s.WorldMatrix.Up, inv):F1} wheel {(top == null ? "none" : $"at {Vector3D.Transform(top.PositionComp.WorldAABB.Center, inv):F2} size {top.PositionComp.WorldAABB.Size.Length():F2} height {Height(top):F2}")}"
+                    );
+                }
+                Plugin.Log($"{Name}: chassis height {Height(g):F2}");
+            }
+            var wheels = Grids[0].GridSystems.WheelSystem;
+            if (t >= nextSpin)
+            {
+                nextSpin += 0.5;
+                var w = Grids[0].GetFatBlocks().OfType<MyMotorSuspension>().First().TopGrid;
+                var f = Grids[0].WorldMatrix.Forward;
+                var yaw =
+                    Math.Atan2(Vector3D.Dot(f, Tangent), Vector3D.Dot(f, forward)) * 180 / Math.PI;
+                Plugin.Log(
+                    $"{Name} t {t:F2} spin {w?.Physics?.AngularVelocity.Length() ?? -1:F2} speed {Grids[0].Physics.LinearVelocity.Length():F2} yaw {yaw:F1}"
+                );
+            }
+            if (t < 4)
+                Phase("settle", t);
+            else if (t < 10)
+            {
+                Phase("drive", t);
+                wheels.Brake = false;
+                wheels.AngularVelocity = new Vector3(0, 0, -1);
+            }
+            else if (t < 14)
+            {
+                Phase("turn", t);
+                wheels.AngularVelocity = new Vector3(1, 0, -1);
+            }
+            else
+            {
+                Phase("brake", t);
+                wheels.AngularVelocity = Vector3.Zero;
+                wheels.Brake = true;
+            }
+        }
+
+        public override string Summary()
+        {
+            Phase("end", Plugin.Now - Start);
+            return base.Summary();
+        }
+
+        public override void Cleanup()
+        {
+            foreach (var s in Grids[0].GetFatBlocks().OfType<MyMotorSuspension>())
+                s.TopGrid?.Close();
+            base.Cleanup();
         }
     }
 
