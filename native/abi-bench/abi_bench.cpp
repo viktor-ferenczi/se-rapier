@@ -12,6 +12,7 @@
 //   voxel_inside_small/large/deep  a grid spawned with its center 0.3 m (deep: 7 m) under
 //                       flat voxel ground
 //   voxel_slope15/30    small grid released on a 15 or 30 degree voxel slope
+//   voxel_slab          a 50 x 10 x 50 m large grid spawned partly inside a 15 degree slope
 //   voxel_slide         large grid pushed at 10 m/s over bumpy voxel ground
 //   flat_slide_small/large  3x1x3 grid resting on flat voxel ground pushed to 10 m/s
 //   grid_slide          small grid on a static large grid floor pushed to 10 m/s
@@ -1255,6 +1256,13 @@ static void build(const std::string &name, Scene &s)
     } else if (name == "voxel_drop_large") {
         s.add_voxels(origin, flat);
         s.grid(v(1.25, 7.5, 1.25), 3, 2, 3, L, 3 * 2 * 3 * 500);
+    } else if (name == "voxel_slab") {
+        // the in-game probe's bigship: a level 20x4x20 large grid (50 x 10 x 50 m, 800 t)
+        // with its center 8 m over a 15 degree slope, so its uphill side starts up to 3.7 m
+        // inside the terrain (penetration recovery of a big body)
+        double k = slope(15);
+        s.add_voxels(origin, [k](double x, double) { return -k * x; });
+        s.grid(v(0, 8, 0), 20, 4, 20, L, 800000);
     } else if (name.rfind("voxel_slope", 0) == 0) {
         // voxel_slope<degrees>; BENCH_FRICTION sets the friction of both bodies
         double k = slope(std::atof(name.c_str() + 11));
