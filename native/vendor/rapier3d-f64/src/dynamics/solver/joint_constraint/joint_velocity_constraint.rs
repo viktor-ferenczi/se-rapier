@@ -73,6 +73,8 @@ pub struct JointConstraint<N: ScalarType, const LANES: usize> {
     pub joint_id: [JointIndex; LANES],
 
     pub impulse: N,
+    /// The row's impulses of the step's earlier substeps (havok-shim)
+    pub step_impulse: N,
     pub impulse_bounds: [N; 2],
     pub lin_jac: N::Vector,
     pub ang_jac1: N::AngVector,
@@ -380,7 +382,10 @@ impl JointConstraint<Real, 1> {
     pub fn writeback_impulses(&self, joints_all: &mut [JointGraphEdge]) {
         let joint = &mut joints_all[self.joint_id[0]].weight;
         match self.writeback_id {
-            WritebackId::Dof(i) => joint.impulses[i] = self.impulse,
+            WritebackId::Dof(i) => {
+                joint.impulses[i] = self.impulse;
+                joint.step_impulses[i] = self.step_impulse + self.impulse;
+            }
             WritebackId::Limit(i) => joint.data.limits[i].impulse = self.impulse,
             WritebackId::Motor(i) => joint.data.motors[i].impulse = self.impulse,
             WritebackId::Friction(_) => {}
@@ -528,12 +533,16 @@ impl JointConstraint<SimdReal, SIMD_WIDTH> {
 
     pub fn writeback_impulses(&self, joints_all: &mut [JointGraphEdge]) {
         let impulses: [_; SIMD_WIDTH] = self.impulse.into();
+        let step_impulses: [_; SIMD_WIDTH] = (self.step_impulse + self.impulse).into();
 
         // TODO: should we move the iteration on ii deeper in the nested match?
         for ii in 0..SIMD_WIDTH {
             let joint = &mut joints_all[self.joint_id[ii]].weight;
             match self.writeback_id {
-                WritebackId::Dof(i) => joint.impulses[i] = impulses[ii],
+                WritebackId::Dof(i) => {
+                    joint.impulses[i] = impulses[ii];
+                    joint.step_impulses[i] = step_impulses[ii];
+                }
                 WritebackId::Limit(i) => joint.data.limits[i].impulse = impulses[ii],
                 WritebackId::Motor(i) => joint.data.motors[i].impulse = impulses[ii],
                 WritebackId::Friction(_) => {}

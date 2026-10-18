@@ -21,6 +21,9 @@ pub struct ImpulseJoint {
 
     /// The impulses applied by this joint.
     pub impulses: SpatialVector,
+    /// The impulses applied by this joint over all substeps of the last step (havok-shim:
+    /// `impulses` holds the last substep's only)
+    pub step_impulses: SpatialVector,
 
     // A joint needs to know its handle to simplify its removal.
     pub(crate) handle: ImpulseJointHandle,
