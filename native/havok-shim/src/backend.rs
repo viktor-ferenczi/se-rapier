@@ -661,6 +661,9 @@ impl Backend for RapierBackend {
                 for c in b.colliders() {
                     self.colliders.remove(c);
                 }
+                let known = &self.colliders;
+                self.faces
+                    .retain(|(a, b), _| known.contains_key(a) && known.contains_key(b));
             }
             w.bodies.remove(
                 e.handle,
@@ -974,6 +977,7 @@ impl Backend for RapierBackend {
     fn remove_part(&mut self, part: u64) {
         if let Some(h) = self.parts.remove(&part) {
             self.colliders.remove(&h);
+            self.faces.retain(|(a, b), _| *a != h && *b != h);
             let w = &mut self.w;
             w.colliders
                 .remove(h, &mut w.islands, &mut w.bodies, &mut w.soft_bodies, true);
