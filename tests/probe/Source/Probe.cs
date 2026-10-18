@@ -90,6 +90,16 @@ public class Plugin : IPlugin
             }
             if (Now - readyAt < 10) // let the planet and the station settle
                 return;
+            // A client joining a server respawns (the rig clicks it) before it can play
+            if (
+                current == null
+                && !Sandbox.Game.Multiplayer.Sync.IsServer
+                && (
+                    MySession.Static.LocalCharacter == null
+                    || MySession.Static.LocalCharacter.IsDead
+                )
+            )
+                return;
             if (current == null)
             {
                 if (Pending.Count == 0)
@@ -150,6 +160,93 @@ public static class StepTimer
     }
 
     public static int Count => Samples.Count;
+}
+
+// Client prediction corrections (step 8). A client predicts what it controls, its character
+// and the grid it pilots (MyPredictedSnapshotSync), and pulls the prediction towards the
+// server's snapshots: the position correction of each frame goes into AverageCorrection,
+// and a prediction too far off is reset to the server's (MySnapshotCache.Add with reset).
+// Engines that disagree mean more and bigger corrections.
+[HarmonyPatch]
+public static class Corrections
+{
+    private class Stat
+    {
+        public int Frames,
+            Corrected,
+            Resets;
+        public double Sum,
+            Max;
+    }
+
+    private static readonly Dictionary<long, Stat> Stats = new();
+    private static Sandbox.Game.Replication.History.MyPredictedSnapshotSync current;
+    private static readonly System.Reflection.FieldInfo EntityField = AccessTools.Field(
+        typeof(Sandbox.Game.Replication.History.MyPredictedSnapshotSync),
+        "m_entity"
+    );
+
+    /// A correction smaller than this (m per frame) is noise
+    private const double Threshold = 0.001;
+
+    private static Stat Of(long id)
+    {
+        if (!Stats.TryGetValue(id, out var stat))
+            Stats[id] = stat = new Stat();
+        return stat;
+    }
+
+    [HarmonyPatch(
+        typeof(Sandbox.Game.Replication.History.MyPredictedSnapshotSync),
+        "UpdatePrediction"
+    )]
+    [HarmonyPrefix]
+    public static void Begin(Sandbox.Game.Replication.History.MyPredictedSnapshotSync __instance) =>
+        current = __instance;
+
+    [HarmonyPatch(
+        typeof(Sandbox.Game.Replication.History.MyPredictedSnapshotSync),
+        "UpdatePrediction"
+    )]
+    [HarmonyPostfix]
+    public static void End() => current = null;
+
+    [HarmonyPatch(typeof(MyMovingAverage), nameof(MyMovingAverage.Enqueue))]
+    [HarmonyPostfix]
+    public static void Correction(MyMovingAverage __instance, float value)
+    {
+        var sync = current;
+        if (sync == null || !ReferenceEquals(sync.AverageCorrection, __instance))
+            return;
+        var stat = Of(((MyEntity)EntityField.GetValue(sync)).EntityId);
+        stat.Frames++;
+        if (value > Threshold)
+            stat.Corrected++;
+        stat.Sum += value;
+        stat.Max = Math.Max(stat.Max, value);
+    }
+
+    [HarmonyPatch(
+        typeof(Sandbox.Game.Replication.History.MySnapshotCache),
+        nameof(Sandbox.Game.Replication.History.MySnapshotCache.Add)
+    )]
+    [HarmonyPostfix]
+    public static void Cached(MyEntity entity, bool reset)
+    {
+        if (reset && entity != null)
+            Of(entity.EntityId).Resets++;
+    }
+
+    public static void Clear() => Stats.Clear();
+
+    /// The corrections of an entity since the last Clear, per minute of predicted frames
+    public static string Report(MyEntity e)
+    {
+        if (e == null || !Stats.TryGetValue(e.EntityId, out var s) || s.Frames == 0)
+            return "corrections none";
+        var minutes = s.Frames / 3600.0;
+        return $"corrections {s.Corrected}/{s.Frames} frames ({s.Corrected / minutes:F0}/min) sum {s.Sum:F3} m max {s.Max:F3} m resets {s.Resets}";
+    }
 }
 
 // The player's input handler calls MoveAndRotate every frame with no input, which would
@@ -1378,7 +1475,8 @@ public static class Scenarios
         protected override Vector3D Pos(MyEntity e) => e.PositionComp.GetPosition();
 
         private double nextLog;
-        private bool placed;
+        private bool placed,
+            cleared;
 
         protected abstract Vector3D Feet { get; }
 
@@ -1401,6 +1499,12 @@ public static class Scenarios
                 C.Physics.LinearVelocity = Vector3.Zero;
             }
             MovePatch.Forced = null;
+            // The teleport above is a correction of its own
+            if (!cleared && t >= 1)
+            {
+                cleared = true;
+                Corrections.Clear();
+            }
             Drive(t);
             if (t >= nextLog)
             {
@@ -1420,7 +1524,8 @@ public static class Scenarios
         }
 
         public override string Summary() =>
-            $"height {Height(C):F3} speed {C.Physics.LinearVelocity.Length():F3} health {C.StatComp?.Health?.Value:F1} ground {C.CharacterGroundState}";
+            $"height {Height(C):F3} speed {C.Physics.LinearVelocity.Length():F3} health {C.StatComp?.Health?.Value:F1} ground {C.CharacterGroundState}"
+            + (Sandbox.Game.Multiplayer.Sync.IsServer ? "" : $" {Corrections.Report(C)}");
 
         public override void Cleanup()
         {
