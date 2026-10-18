@@ -258,7 +258,7 @@ def main() -> None:
         deadline = time.monotonic() + TIMEOUT
         while time.monotonic() < deadline:
             if process.poll() is not None:
-                print("[rig] client exited", flush=True)
+                print(f"[rig] client exited ({process.returncode})", flush=True)
                 break
             if log.exists() and "DONE" in log.read_text():
                 break
