@@ -192,7 +192,10 @@ pub extern "C" fn HkGridShape_AddShapes(
     }));
 }
 
-#[repr(C)]
+// HkGridShape's RemoveResult and ShapeBounds are Pack = 1 structs: 13 and 12 bytes. A
+// padded RemoveResult (14 bytes) wrote past the game's result array: its stack below 64
+// removed blocks, the managed heap from 64 on (a crash splitting a grid).
+#[repr(C, packed)]
 #[derive(Clone, Copy)]
 struct RemoveResult {
     min: Vector3S,
@@ -200,12 +203,15 @@ struct RemoveResult {
     removed: u8,
 }
 
-#[repr(C)]
+#[repr(C, packed)]
 #[derive(Clone, Copy)]
 struct ShapeBounds {
     min: Vector3S,
     max: Vector3S,
 }
+
+const _: () = assert!(std::mem::size_of::<RemoveResult>() == 13);
+const _: () = assert!(std::mem::size_of::<ShapeBounds>() == 12);
 
 unsafe fn positions<'a>(p: *mut c_void, n: u32) -> &'a [Vector3S] {
     if p.is_null() {
