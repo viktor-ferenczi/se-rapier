@@ -329,6 +329,8 @@ public static class Scenarios
             _ when name.StartsWith("rover") => new Rover(name),
             "respawnrover" => new Rover(name, "RespawnRover"),
             "rotor" => new Rotor(),
+            "connector" => new Couple("Connector"),
+            "merge" => new Couple("LargeShipMergeBlock"),
             _ when name.StartsWith("in_") => new Inside(name),
             _ when name.StartsWith("ramp") => new Ramp(double.Parse(name.Substring(4))),
             _ => null,
@@ -993,6 +995,148 @@ public static class Scenarios
         {
             stator?.TopGrid?.Close();
             base.Cleanup();
+        }
+    }
+
+    // Two large grids, each a block (a connector or a merge block), an armor block behind
+    // it and a battery: a static one and a dynamic one turned to face it, 0.5 m away and
+    // 0.2 m off to the side; connectors side by side, merge blocks one above the other. Logs the gap between the blocks' connection points and the
+    // connector's status or whether the merge blocks merged; the connector is told to
+    // connect after 4 s.
+    private class Couple : Scenario
+    {
+        private readonly string subtype;
+        private MyCubeBlock a,
+            b;
+        private Vector3D axis;
+        private double nextLog;
+        private bool asked;
+
+        public Couple(string subtype) => this.subtype = subtype;
+
+        protected override double Duration => 12;
+
+        protected override MyEntity Tracked => Grids.Count > 1 ? Grids[1] : Grids[0];
+
+        private MyCubeGrid Build(MatrixD m, bool isStatic)
+        {
+            var ob = new MyObjectBuilder_CubeGrid
+            {
+                GridSizeEnum = MyCubeSize.Large,
+                IsStatic = isStatic,
+                PersistentFlags =
+                    MyPersistentEntityFlags2.InScene | MyPersistentEntityFlags2.CastShadows,
+                DisplayName = "Probe" + Name,
+            };
+            ob.CubeBlocks.Add(
+                (MyObjectBuilder_CubeBlock)
+                    MyObjectBuilderSerializer.CreateNewObject(
+                        subtype == "Connector"
+                            ? typeof(MyObjectBuilder_ShipConnector)
+                            : typeof(MyObjectBuilder_MergeBlock),
+                        subtype
+                    )
+            );
+            ob.CubeBlocks.Add(
+                new MyObjectBuilder_CubeBlock
+                {
+                    SubtypeName = "LargeBlockArmorBlock",
+                    Min = new SerializableVector3I(0, -1, 0),
+                }
+            );
+            ob.CubeBlocks.Add(
+                new MyObjectBuilder_BatteryBlock
+                {
+                    SubtypeName = "LargeBlockBatteryBlock",
+                    Min = new SerializableVector3I(0, -2, 0),
+                    CurrentStoredPower = 3f,
+                    Enabled = true,
+                }
+            );
+            ob.PositionAndOrientation = new MyPositionAndOrientation(m);
+            MyAPIGateway.Entities.RemapObjectBuilder(ob);
+            var grid = (MyCubeGrid)MyEntities.CreateFromObjectBuilderAndAdd(ob, false);
+            Grids.Add(grid);
+            return grid;
+        }
+
+        /// The block's connection point in world space
+        private Vector3D Connection(MyCubeBlock block)
+        {
+            Vector3 local;
+            if (block is MyShipConnector)
+                local = (Vector3)
+                    AccessTools
+                        .Field(typeof(MyShipConnector), "m_connectionPosition")
+                        .GetValue(block);
+            else
+            {
+                var dir = (Base6Directions.Direction)
+                    AccessTools.Field(block.GetType(), "m_forward").GetValue(block);
+                local = Base6Directions.GetVector(dir) * block.CubeGrid.GridSize / 2;
+            }
+            return Vector3D.Transform(local, block.WorldMatrix);
+        }
+
+        protected override void Setup()
+        {
+            var forward = Vector3D.Cross(Tangent, Up);
+            var baseGrid = Build(MatrixD.CreateWorld(Surface + Up * 6, forward, Up), true);
+            a = baseGrid.GetFatBlocks().First(x => x.BlockDefinition.Id.SubtypeName == subtype);
+            var center = a.PositionComp.WorldAABB.Center;
+            axis = Vector3D.Normalize(Connection(a) - center);
+            if (subtype != "Connector")
+            {
+                // Merge blocks face up, the other one coming down on them: their pull at
+                // the start is too weak to hold a grid beside them against gravity
+                var turnUp =
+                    MatrixD.CreateTranslation(-center)
+                    * MatrixD.CreateFromQuaternion(QuaternionD.CreateFromTwoVectors(axis, Up))
+                    * MatrixD.CreateTranslation(center);
+                baseGrid.PositionComp.SetWorldMatrix(baseGrid.WorldMatrix * turnUp);
+                axis = Vector3D.Normalize(Connection(a) - center);
+            }
+            // Turned half a turn about an axis across the connection axis, then moved out
+            var across = Vector3D.CalculatePerpendicularVector(axis);
+            var turn =
+                MatrixD.CreateTranslation(-center)
+                * MatrixD.CreateFromAxisAngle(across, Math.PI)
+                * MatrixD.CreateTranslation(
+                    center + axis * (2.5 + 0.5) + Vector3D.Cross(axis, across) * 0.2
+                );
+            var other = Build(baseGrid.WorldMatrix * turn, false);
+            b = other.GetFatBlocks().First(x => x.BlockDefinition.Id.SubtypeName == subtype);
+        }
+
+        protected override void Step(double t)
+        {
+            if (b.Closed || b.CubeGrid.Closed)
+            {
+                if (t >= nextLog)
+                {
+                    nextLog = 1e9;
+                    Plugin.Log($"{Name} t {t:F2}: the dynamic grid is gone (merged)");
+                }
+                return;
+            }
+            var connector = a as Sandbox.ModAPI.IMyShipConnector;
+            if (connector != null && t > 4 && !asked)
+            {
+                asked = true;
+                connector.Connect();
+                Plugin.Log($"{Name} t {t:F2}: connect");
+            }
+            if (t < nextLog)
+                return;
+            nextLog = t + 0.25;
+            var gap = Connection(b) - Connection(a);
+            var state =
+                connector != null
+                    ? connector.Status.ToString()
+                    : $"merged {((SpaceEngineers.Game.ModAPI.IMyShipMergeBlock)a).IsConnected}";
+            Plugin.Log(
+                $"{Name} t {t:F2}: gap {Vector3D.Dot(gap, axis):F3} across {Vector3D.Reject(gap, axis).Length():F3} speed {b.CubeGrid.Physics?.LinearVelocity.Length() ?? -1:F3} {state} grids {Grids.Count(g => !g.Closed)}"
+            );
         }
     }
 
