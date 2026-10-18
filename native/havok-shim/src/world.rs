@@ -1216,6 +1216,22 @@ fn set_damping(e: *mut c_void, f: impl FnOnce(&mut Body)) {
     }
 }
 
+/// Friction and restitution change in place, like damping (MyMotorSuspension changes the
+/// wheel's friction whenever it brakes)
+fn set_material(e: *mut c_void, f: impl FnOnce(&mut Body)) {
+    let _g = lock();
+    let b = unsafe { body(e) };
+    f(b);
+    if in_step() {
+        defer(move || set_material(e, no_change));
+        return;
+    }
+    if let (Some(id), false) = (b.backend_id, b.world.is_null()) {
+        let w = unsafe { &mut *b.world };
+        w.backend.set_material(id, b.friction, b.restitution);
+    }
+}
+
 fn impulse(e: *mut c_void, imp: V3, point: Option<V3>, angular: bool) {
     defer_in_step!(impulse(e, imp, point, angular));
     let _g = lock();
@@ -1472,12 +1488,12 @@ pub extern "C" fn HkRigidBody_GetAngularDamping(e: *mut c_void) -> f32 {
 
 #[no_mangle]
 pub extern "C" fn HkRigidBody_SetFriction(e: *mut c_void, v: f32) {
-    rebuild(e, |b| b.friction = v as f64)
+    set_material(e, |b| b.friction = v as f64)
 }
 
 #[no_mangle]
 pub extern "C" fn HkRigidBody_SetRestitution(e: *mut c_void, v: f32) {
-    rebuild(e, |b| b.restitution = v as f64)
+    set_material(e, |b| b.restitution = v as f64)
 }
 
 #[no_mangle]

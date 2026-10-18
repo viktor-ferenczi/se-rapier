@@ -186,6 +186,8 @@ pub trait Backend: Send {
     fn set_velocity(&mut self, id: u64, lin: V3, ang: V3);
     /// Linear and angular damping
     fn set_damping(&mut self, id: u64, lin: f64, ang: f64);
+    /// Friction and restitution of all of a body's colliders
+    fn set_material(&mut self, id: u64, friction: f64, restitution: f64);
     fn apply_impulse(&mut self, id: u64, impulse: V3, point: Option<V3>);
     fn apply_angular_impulse(&mut self, id: u64, impulse: V3);
     /// A force kept for the next step only (gravity actions)
@@ -749,6 +751,18 @@ impl Backend for RapierBackend {
                 b.set_next_kinematic_position(Pose::from_parts(pos, rot));
             }
             b.set_position(Pose::from_parts(pos, rot), true);
+        }
+    }
+
+    fn set_material(&mut self, id: u64, friction: f64, restitution: f64) {
+        let Some(b) = self.bodies.get(&id).and_then(|e| self.w.bodies.get(e.handle)) else {
+            return;
+        };
+        for h in b.colliders().to_vec() {
+            if let Some(c) = self.w.colliders.get_mut(h) {
+                c.set_friction(friction);
+                c.set_restitution(restitution);
+            }
         }
     }
 
