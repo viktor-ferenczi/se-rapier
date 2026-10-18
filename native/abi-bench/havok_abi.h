@@ -162,6 +162,35 @@ void HkCharacterRigidBody_SetSupportDistance(void *, float);
 void HkCharacterRigidBody_ApplyLinearImpulse(void *, Vector3);
 Matrix HkRigidBody_GetInertiaTensor(void *);
 void HkRigidBody_SetInertiaTensor(void *, Matrix);
+// constraints (SE1-0292 step 4)
+void *HkCylinderShape_Create(Vector3, Vector3, float);
+void HkInertiaTensorComputer_ComputeCylinderVolumeMassProperties(Vector3, Vector3, float, float, HkMassProperties *);
+void HkRigidBody_ApplyAngularImpulse(void *, Vector3);
+void HkRigidBody_SetAngularDamping(void *, float);
+float HkRigidBody_GetAngularDamping(void *);
+void *HkConstraint_Create(void *, void *, void *, int32_t);
+void HkConstraint_SetEnabled(void *, bool);
+bool HkConstraint_GetEnabled(void *);
+bool HkConstraint_IsInWorld(void *);
+void HkConstraint_SetWantRuntime(void *, bool);
+void HkWorld_AddConstraint(void *, void *);
+void HkWorld_RemoveConstraint(void *, void *);
+void *HkCustomWheelConstraintData_Create();
+void HkCustomWheelConstraintData_SetInBodySpaceInternal(void *, Vector3, Vector3, Vector3, Vector3, Vector3, Vector3);
+void HkCustomWheelConstraintData_SetSuspensionStrength(void *, float);
+void HkCustomWheelConstraintData_SetSuspensionDamping(void *, float);
+void HkCustomWheelConstraintData_SetSuspensionMinLimit(void *, float);
+void HkCustomWheelConstraintData_SetSuspensionMaxLimit(void *, float);
+void HkCustomWheelConstraintData_SetSteeringAngle(void *, float);
+void HkCustomWheelConstraintData_SetFrictionEnabled(void *, bool);
+void HkCustomWheelConstraintData_SetMaxFrictionTorque(void *, float);
+float HkCustomWheelConstraintData_GetCurrentAngle(void *);
+void HkCustomWheelConstraintData_SetCurrentAngle(void *, float);
+void HkCustomWheelConstraintData_DisableLimits(void *);
+void HkCustomWheelConstraintData_SetAngleLimits(void *, float, float);
+bool HkCustomWheelConstraintData_GetLimitsEnabled(void *);
+float HkCustomWheelConstraintData_GetAngleLimitsMin(void *);
+float HkCustomWheelConstraintData_GetAngleLimitsMax(void *);
 }
 
 #pragma pack(push, 1)

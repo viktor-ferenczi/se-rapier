@@ -145,6 +145,19 @@ pub enum JointKind {
     Hinge {
         motor: Option<(f64, f64)>,
     },
+    /// Wheel on a suspension (HkCustomWheelConstraintData). Frame 1 is on the wheel with
+    /// X its axle, frame 2 on the chassis with X the steered axle and Y the suspension
+    /// axis; the wheel moves along that Y and spins about X.
+    Wheel {
+        /// Travel along the suspension axis (min, max)
+        travel: (f64, f64),
+        /// Spring towards the pivot: stiffness and damping per unit of effective mass
+        spring: (f64, f64),
+        /// Axle friction torque while the friction is on
+        friction: Option<f64>,
+        /// Spin angle limits in the joint's own angle (-pi to pi), the parking brake
+        lock: Option<(f64, f64)>,
+    },
 }
 
 /// A joint between two bodies, with its frame in each body's space
@@ -323,10 +336,20 @@ pub fn sleep_seconds() -> f64 {
     *K.get_or_init(|| env_param("HAVOK_SHIM_SLEEP_SECONDS", 1.0))
 }
 
+/// Natural frequency (Hz) of the wheel joints' locked axes, HAVOK_SHIM_WHEEL_SOFTNESS
+/// (step 10). Rapier's joints correct an error within a substep, and a wheel steered
+/// by 0.3 rad at once then yaws the whole vehicle around; Havok's solver corrects
+/// joint errors over a few steps. With 60 Hz a steered rover turns as Havok's does
+/// (ABI bench wheels).
+fn wheel_softness() -> f64 {
+    static K: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *K.get_or_init(|| env_param("HAVOK_SHIM_WHEEL_SOFTNESS", 60.0))
+}
+
 /// Tangential speed at a contact above which it counts as sliding (kinetic friction)
 const SLIP_SPEED: f64 = 0.05;
 
-fn env_param(name: &str, default: f64) -> f64 {
+pub(crate) fn env_param(name: &str, default: f64) -> f64 {
     std::env::var(name)
         .ok()
         .and_then(|v| v.parse().ok())
@@ -517,10 +540,41 @@ impl RapierBackend {
     }
 
     fn joint(j: &JointDesc) -> GenericJoint {
+        if let JointKind::Wheel {
+            travel,
+            spring,
+            friction,
+            lock,
+        } = j.kind
+        {
+            // The chassis is the joint's first body (see add_joint): its frame holds the axes
+            let mut b = GenericJointBuilder::new(
+                JointAxesMask::LIN_X
+                    | JointAxesMask::LIN_Z
+                    | JointAxesMask::ANG_Y
+                    | JointAxesMask::ANG_Z,
+            )
+            .local_frame1(Pose::from_parts(j.f2.0, j.f2.1))
+            .local_frame2(Pose::from_parts(j.f1.0, j.f1.1))
+            .contacts_enabled(false)
+            .softness(SpringCoefficients::new(wheel_softness(), 1.0))
+            .limits(JointAxis::LinY, [travel.0, travel.1])
+            .motor_position(JointAxis::LinY, 0.0, spring.0, spring.1);
+            if let Some(torque) = friction {
+                b = b
+                    .motor_velocity(JointAxis::AngX, 0.0, 1.0)
+                    .motor_max_force(JointAxis::AngX, torque);
+            }
+            if let Some((lo, hi)) = lock {
+                b = b.limits(JointAxis::AngX, [lo, hi]);
+            }
+            return b.build();
+        }
         let (axes, motor) = match j.kind {
             JointKind::Fixed => (JointAxesMask::LOCKED_FIXED_AXES, None),
             JointKind::Ball => (JointAxesMask::LOCKED_SPHERICAL_AXES, None),
             JointKind::Hinge { motor } => (JointAxesMask::LOCKED_REVOLUTE_AXES, motor),
+            JointKind::Wheel { .. } => unreachable!(),
         };
         let mut b = GenericJointBuilder::new(axes)
             .local_frame1(Pose::from_parts(j.f1.0, j.f1.1))
@@ -749,7 +803,10 @@ impl Backend for RapierBackend {
     }
 
     fn add_joint(&mut self, a: u64, b: u64, j: &JointDesc) -> Option<u64> {
-        let (a, b) = (self.bodies.get(&a)?.handle, self.bodies.get(&b)?.handle);
+        let (mut a, mut b) = (self.bodies.get(&a)?.handle, self.bodies.get(&b)?.handle);
+        if matches!(j.kind, JointKind::Wheel { .. }) {
+            std::mem::swap(&mut a, &mut b);
+        }
         let h = self.w.impulse_joints.insert(a, b, Self::joint(j), true);
         let id = self.next;
         self.next += 1;

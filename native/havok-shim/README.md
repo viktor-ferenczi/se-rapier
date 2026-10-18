@@ -34,6 +34,9 @@ Environment variables until the plugin has settings (step 10):
 | `HAVOK_SHIM_SLEEP_SPEED` | 0.1 | Bodies slower than this (m/s at their farthest point) for `HAVOK_SHIM_SLEEP_SECONDS` fall asleep; negative: never |
 | `HAVOK_SHIM_SLEEP_SECONDS` | 1.0 | See above |
 | `HAVOK_SHIM_BREAK_CAP` | 1 | 0 turns off the impulse cap at the break-off limit (a contact that would break is dropped for the step and the limit's impulse applied instead, as Havok clips it) |
+| `HAVOK_SHIM_WHEEL_STIFFNESS` | 310000 | Suspension spring stiffness per unit of the game's suspension strength and of effective mass (a 1500 kg corner sags 3 cm at strength 0.005, as in Havok) |
+| `HAVOK_SHIM_WHEEL_DAMPING` | 600 | Suspension damping per unit of the game's damping and of effective mass |
+| `HAVOK_SHIM_WHEEL_SOFTNESS` | 60 | Natural frequency (Hz) of the wheel joints' locked axes; Rapier's default corrects a joint error in one substep, and a wheel steered at once then spins the vehicle |
 | `HAVOK_SHIM_BREAK_POINTS` | 1 | Contact points a break-off parts callback reports, the deepest first; the game deforms the grid at each |
 
 ## Build and release
@@ -102,13 +105,14 @@ version string (`<crate version>-dev` for local builds).
 Works: model collision loading, world creation with the game's solver settings
 (iterations times microsteps become Rapier solver iterations), rigid bodies with their
 shapes, mass properties, gravity actions and collision layers, the multithreaded step
-entry points, fixed and hinge joints with velocity motors, constraint listeners, voxel
+entry points, fixed and hinge joints with velocity motors, custom wheels (suspension,
+steering, axle friction, the parking brake's angle lock), constraint listeners, voxel
 collision, contact events and collision damage with the impulse cap at the break-off
 limit, the character controller, the ragdoll, and sleeping (deactivation) with the
 activation listeners. Run through the SE1-0172 `havok_bench` (scenes built the way the
 game builds them, through the C ABI), it reproduces the standalone Rapier results.
 
 Stubbed: ray casts and penetration queries (nothing is ever hit), phantoms (no
-triggers), wheels, malleable and other constraint types, ragdoll joint limits, and
+triggers), malleable and other constraint types, ragdoll joint limits, and
 every function in `generated.rs`. Convex transform shapes ignore their scale, which is
 1 in every vanilla model.

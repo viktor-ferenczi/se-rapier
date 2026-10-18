@@ -20,6 +20,8 @@
 //   character           the astronaut's HkCharacterRigidBody (MyCharacterProxy's settings)
 //                       on a floor, driven like MyCharacter.UpdateMovement: stand, walk,
 //                       jump, strafe, walk off the edge; prints state and motion per step
+//   wheels              a chassis on four custom wheel constraints: settle, drive, coast,
+//                       brake, steer; prints the chassis motion and the suspension
 // Voxel ground is an HkUniformGridShape of 8 m cells (MyVoxelPhysicsBody's arguments) whose
 // cells are BvCompressedMesh tiles of a height field, delivered lazily through the blocking
 // shape request handler, as the game does when its prefetch hasn't caught up.
@@ -558,6 +560,153 @@ static void character(void *queue, void *pool)
     }
 }
 
+// ---- wheels (scene wheels)
+
+// A body of one cylinder along X (a wheel), radius r, width w, mass m, at pos
+static void *wheel_body(Scene &s, Vector3 pos, double r, double w, double m, float friction)
+{
+    Vector3 a = v(-w / 2, 0, 0), b = v(w / 2, 0, 0);
+    void *shape = HkCylinderShape_Create(a, b, float(r));
+    HkMassProperties mp{};
+    HkInertiaTensorComputer_ComputeCylinderVolumeMassProperties(a, b, float(r), float(m), &mp);
+    void *ci = HkRigidBodyCinfo_Create();
+    HkRigidBodyCinfo_SetShape(ci, shape);
+    HkRigidBodyCinfo_SetPosition(ci, pos);
+    HkRigidBodyCinfo_SetMassProperties(ci, mp);
+    HkRigidBodyCinfo_SetMotionType(ci, 1);  // Dynamic
+    HkRigidBodyCinfo_SetQualityType(ci, 4); // Moving
+    HkRigidBodyCinfo_SetFriction(ci, friction);
+    HkRigidBodyCinfo_SetRestitution(ci, 0.5f); // MyMotorSuspension sets 0.5
+    HkRigidBodyCinfo_SetLinearDamping(ci, 0);
+    HkRigidBodyCinfo_SetAngularDamping(ci, 0.1f);
+    HkRigidBodyCinfo_SetMaxLinearVelocity(ci, 1000);
+    HkRigidBodyCinfo_SetMaxAngularVelocity(ci, 1e6f); // float.MaxValue in the game
+    void *body = HkRigidBody_CreateWithCustomVelocity(ci);
+    HkRigidBodyCinfo_Release(ci);
+    HkRigidBody_SetLayer(body, GRID_LAYER);
+    HkWorld_AddEntity(s.world, body);
+    return body;
+}
+
+// A 3x1x4 large grid chassis on four 1.25 m wheels on custom wheel constraints (the way
+// MyMotorSuspension.FillConstraintData sets them up), on a static large grid floor:
+// settle, drive (angular impulses on the wheels like MyMotorSuspension.Accelerate), coast
+// on the axle friction, brake (the wheels' angular damping, and the parking brake's angle
+// limits once slow), then drive with the front wheels steered. It lands from 3 m/s
+// first. WHEEL_STRENGTH (0.5) and WHEEL_DAMPING (0.7) set the suspension,
+// WHEEL_AXLE_FRICTION (2000) the axle friction torque, WHEEL_STEER (0.3 rad) and
+// WHEEL_STEER_AT (11 s) the steering.
+static void wheels(void *queue, void *pool)
+{
+    Scene s;
+    WorldCInfo ci = game_world_cinfo(G);
+    s.world = HkWorld_CreateCInfo(&ci, nullptr);
+    HkWorld_MarkForWrite(s.world);
+    HkWorld_RegisterWithJobQueue(s.world, queue);
+    s.grid(v(0, -1.25, 20), 8, 1, 40, L, 0, true); // 20 x 100 m, top at y = 0
+    const double R = 1.25, W = 1.0, wheel_x = 3 * L / 2 + 1.2, wheel_z = 3.75, z0 = -20;
+    Vector3 c0 = v(0, 2.25, z0);
+    void *chassis = s.grid(c0, 3, 1, 4, L, 6000);
+    Vector3 origin = HkRigidBody_GetPosition(chassis); // body space origin
+    const char *e;
+    float strength = (e = std::getenv("WHEEL_STRENGTH")) ? float(std::atof(e)) : 0.5f;
+    float damping = (e = std::getenv("WHEEL_DAMPING")) ? float(std::atof(e)) : 0.7f;
+    struct Wheel {
+        void *body, *data, *c;
+        bool front, friction = true;
+        float damping = 0, steer = 0;
+    };
+    std::vector<Wheel> ws;
+    for (int side : {-1, 1})
+        for (int end : {-1, 1}) {
+            Vector3 p = v(side * wheel_x, R, z0 + end * wheel_z);
+            void *wb = wheel_body(s, p, R, W, 500, 0.8f);
+            void *d = HkCustomWheelConstraintData_Create();
+            // pivot A: the wheel center in wheel space; pivot B: where the suspension holds it
+            Vector3 pb = v(p.X - origin.X, p.Y - origin.Y, p.Z - origin.Z);
+            HkCustomWheelConstraintData_SetInBodySpaceInternal(d, v(0, 0, 0), pb, v(1, 0, 0), v(1, 0, 0), v(0, -1, 0), v(0, -1, 0));
+            HkCustomWheelConstraintData_SetSteeringAngle(d, 0);
+            HkCustomWheelConstraintData_SetSuspensionDamping(d, damping);
+            HkCustomWheelConstraintData_SetSuspensionStrength(d, strength);
+            HkCustomWheelConstraintData_SetSuspensionMinLimit(d, -1.5f);
+            HkCustomWheelConstraintData_SetSuspensionMaxLimit(d, 1.3f);
+            HkCustomWheelConstraintData_SetFrictionEnabled(d, true);
+            float axle_friction = (e = std::getenv("WHEEL_AXLE_FRICTION")) ? float(std::atof(e)) : 2000.f;
+            HkCustomWheelConstraintData_SetMaxFrictionTorque(d, axle_friction);
+            void *c = HkConstraint_Create(wb, chassis, d, 0);
+            HkConstraint_SetWantRuntime(c, true);
+            HkWorld_AddConstraint(s.world, c);
+            HkConstraint_SetEnabled(c, true);
+            // MyMotorSuspension: OnAddedToWorldCallback sets the angle it had before removal,
+            // and BreakingConstraintChanged disables the angle limits (on by default, -pi to pi)
+            HkCustomWheelConstraintData_SetCurrentAngle(c, 0);
+            HkCustomWheelConstraintData_DisableLimits(d);
+            ws.push_back({wb, d, c, end == 1});
+        }
+    const double dt = 1.0 / 60, limit = 10; // m/s at the rim
+    const double steer_at = (e = std::getenv("WHEEL_STEER_AT")) ? std::atof(e) : 11;
+    const float steer_angle = (e = std::getenv("WHEEL_STEER")) ? float(std::atof(e)) : 0.3f;
+    double brake_z = 0, drive_end_v = 0;
+    HkRigidBody_SetLinearVelocity(chassis, v(0, -3, 0));
+    for (auto &w : ws)
+        HkRigidBody_SetLinearVelocity(w.body, v(0, -3, 0));
+    double min_y = 1e9, y0 = HkRigidBody_GetCenterOfMassWorld(chassis).Y, w0y = HkRigidBody_GetPosition(ws[0].body).Y;
+    bool locked = false;
+    std::printf("t\tphase\tchassis_y\tchassis_z\tchassis_vz\tchassis_x\tyaw_deg\tsusp_m\twheel_w\tangle\n");
+    for (int i = 0; i < 15 * 60; ++i) {
+        double t = i * dt;
+        const char *phase = t < 3 ? "settle" : t < 8 ? "drive" : t < 9 ? "coast" : t < 11 ? "brake" : "steer";
+        bool drive = (t >= 3 && t < 8) || t >= 11;
+        // MyMotorSuspension: the parking brake locks the wheel angle below 1 m/s
+        bool lock = t >= 9 && t < 11 && len(HkRigidBody_GetLinearVelocity(chassis)) < 1;
+        for (auto &w : ws) {
+            if (lock && !locked) {
+                float a = HkCustomWheelConstraintData_GetCurrentAngle(w.c);
+                HkCustomWheelConstraintData_SetAngleLimits(w.data, a, a);
+            } else if (!lock && locked)
+                HkCustomWheelConstraintData_DisableLimits(w.data);
+            // the game sets these when they change
+            bool friction = !drive;
+            float damping = t >= 9 && t < 11 ? 1000.f : 0.1f, steer = t >= steer_at && w.front ? steer_angle : 0.f;
+            if (i == 0 || friction != w.friction)
+                HkCustomWheelConstraintData_SetFrictionEnabled(w.data, friction);
+            if (i == 0 || damping != w.damping)
+                HkRigidBody_SetAngularDamping(w.body, damping);
+            if (i == 0 || steer != w.steer)
+                HkCustomWheelConstraintData_SetSteeringAngle(w.data, steer);
+            w.friction = friction, w.damping = damping, w.steer = steer;
+            if (drive && HkRigidBody_GetAngularVelocity(w.body).X * R < limit) {
+                Quaternion q = HkRigidBody_GetRotation(w.body);
+                // the wheel's own X axis in world space
+                Vector3 ax = v(1 - 2 * (q.Y * q.Y + q.Z * q.Z), 2 * (q.X * q.Y + q.W * q.Z), 2 * (q.X * q.Z - q.W * q.Y));
+                HkRigidBody_ApplyAngularImpulse(w.body, v(ax.X * 300, ax.Y * 300, ax.Z * 300));
+            }
+        }
+        if (lock != locked)
+            std::printf("# %.2f parking brake %s\n", t, lock ? "on" : "off");
+        locked = lock;
+        step(s, queue, pool, dt);
+        Vector3 p = HkRigidBody_GetCenterOfMassWorld(chassis), vel = HkRigidBody_GetLinearVelocity(chassis);
+        if (t < 3)
+            min_y = std::min(min_y, double(p.Y));
+        if (std::fabs(t - 3) < dt / 2)
+            std::printf("# landing: lowest %.3f m, rest %.3f m (start %.3f)\n", min_y, p.Y, y0);
+        if (std::fabs(t - 9) < dt / 2) {
+            brake_z = p.Z;
+            drive_end_v = vel.Z;
+        }
+        if (i % 15 == 14) {
+            Quaternion q = HkRigidBody_GetRotation(chassis);
+            double yaw = std::atan2(2 * (q.W * q.Y + q.X * q.Z), 1 - 2 * (q.Y * q.Y + q.X * q.X)) * 180 / M_PI;
+            Vector3 w0 = HkRigidBody_GetPosition(ws[0].body);
+            std::printf("%.2f\t%s\t%.3f\t%.3f\t%.3f\t%.3f\t%.2f\t%.3f\t%.2f\t%.2f\n", t + dt, phase, p.Y, p.Z, vel.Z, p.X, yaw, (w0.Y - w0y) - (p.Y - y0),
+                        HkRigidBody_GetAngularVelocity(ws[0].body).X, HkCustomWheelConstraintData_GetCurrentAngle(ws[0].c));
+        }
+        if (std::fabs(t - 11) < dt / 2)
+            std::printf("# speed at brake %.3f m/s, stopped after %.3f m\n", drive_end_v, p.Z - brake_z);
+    }
+}
+
 // BENCH_FRICTION sets the friction of both bodies (default 0.5, Havok's default)
 static float bench_friction()
 {
@@ -708,6 +857,10 @@ int main(int argc, char **argv)
         }
         if (name == "character") {
             character(queue, pool);
+            continue;
+        }
+        if (name == "wheels") {
+            wheels(queue, pool);
             continue;
         }
         Scene s;
