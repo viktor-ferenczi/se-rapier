@@ -397,6 +397,17 @@ pub fn sleep_speed() -> f64 {
     *K.get_or_init(|| env_param("HAVOK_SHIM_SLEEP_SPEED", 0.1))
 }
 
+/// Both thresholds: a body built unable to sleep has -1 in each, and one left there keeps
+/// it awake for good
+fn set_sleep_thresholds(a: &mut RigidBodyActivation, can: bool) {
+    a.normalized_linear_threshold = if can { sleep_speed() } else { -1.0 };
+    a.angular_threshold = if can {
+        RigidBodyActivation::default_angular_threshold()
+    } else {
+        -1.0
+    };
+}
+
 /// HAVOK_SHIM_SLEEP_SECONDS: how long a body stays slow before it sleeps
 pub fn sleep_seconds() -> f64 {
     static K: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
@@ -767,7 +778,7 @@ impl Backend for RapierBackend {
         let handle = self.w.bodies.insert(builder);
         if let Some(b) = self.w.bodies.get_mut(handle) {
             let a = b.activation_mut();
-            a.normalized_linear_threshold = if d.can_sleep { sleep_speed() } else { -1.0 };
+            set_sleep_thresholds(a, d.can_sleep && d.motion != Motion::Character);
             a.time_until_sleep = sleep_seconds();
         }
         let groups = InteractionGroups::new(
@@ -1096,8 +1107,7 @@ impl Backend for RapierBackend {
             .get(&id)
             .and_then(|e| self.w.bodies.get_mut(e.handle))
         {
-            let a = b.activation_mut();
-            a.normalized_linear_threshold = if can { sleep_speed() } else { -1.0 };
+            set_sleep_thresholds(b.activation_mut(), can);
             if !can {
                 b.wake_up(true);
             }
