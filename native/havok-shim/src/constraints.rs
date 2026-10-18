@@ -20,6 +20,35 @@ pub enum DataKind {
     /// (connectors): free about the frames' X axis
     Hinge(Hinge),
     Wheel(Wheel),
+    /// HkPrismaticConstraintData (merge blocks): slides along the frames' X axis
+    Prismatic {
+        limits: (f64, f64),
+    },
+    /// HkBreakableConstraintData (landing gear, ladders) around another constraint's data
+    Breakable(Breakable),
+    /// HkMalleableConstraintData (connectors, merge blocks): another constraint's data,
+    /// soft by its strength
+    Malleable {
+        inner: *mut c_void,
+        strength: f64,
+    },
+}
+
+pub struct Breakable {
+    inner: *mut c_void,
+    /// Havok breaks the constraint when its linear impulse in a step goes over this
+    /// (ABI bench breakable: a 1 t load at 60 Hz breaks a threshold of 163 but not 164)
+    threshold: f64,
+    remove_on_break: bool,
+    reapply_velocity: bool,
+}
+
+/// Joint softness (Hz) of a malleable constraint: Havok's strength scales the
+/// constraint's stiffness; a 1 t box on a malleable hinge sags 3.5 cm at strength 0.001
+/// and 4 mm at 0.01 (ABI bench malleable). Rapier's soft joints sag as about the -2.8th
+/// power of their frequency, hence 107 Hz times the strength to the 0.34th.
+fn malleable_hz(strength: f64) -> f64 {
+    107.0 * strength.max(0.0).powf(0.34)
 }
 
 pub struct Hinge {
@@ -113,6 +142,8 @@ pub struct Constraint {
     angle: f64,
     /// The joint's -pi to pi angle when `angle` was last updated
     raw: Option<f64>,
+    /// A breakable constraint broke (Havok doesn't mend it)
+    broken: bool,
     /// What SetCurrentAngle set: GetCurrentAngle reports it until the next step. Havok's
     /// limits keep acting on the joint's real angle (MyMotorStator writes its cached
     /// angle back every frame while its limits change, and Havok's rotor still stops at
@@ -189,7 +220,7 @@ fn spin(c: &Constraint, d: &Data) -> Option<f64> {
 }
 
 /// Brings `angle` up to date: Havok counts the angle over whole turns. Done after every
-/// step (`track_angles`), so no step turns the joint by half a turn or more unseen.
+/// step (`after_step`), so no step turns the joint by half a turn or more unseen.
 fn track(c: &mut Constraint, d: &Data) {
     if let Some(t) = spin(c, d) {
         c.angle += c.raw.map_or(t - c.angle, |r| wrap(t - r));
@@ -197,14 +228,40 @@ fn track(c: &mut Constraint, d: &Data) {
     }
 }
 
-/// Updates the angles of all constraints in worlds after a step. Caller holds BIG.
-pub fn track_angles() {
+/// After a step: updates the joints' angles and breaks the breakable constraints whose
+/// impulse went over their threshold. Returns the broken ones to take out of the world
+/// (`remove_broken`, without BIG). Caller holds BIG.
+pub fn after_step() -> Vec<*mut c_void> {
+    let mut removed = vec![];
     for &p in LIVE.lock().unwrap().iter() {
         let c = unsafe { constraint(p as *mut c_void) };
-        if let (Some(_), Some(d)) = (c.joint, unsafe { data(c.data) }) {
-            track(c, d);
-        }
         c.reported = None;
+        let (Some(j), Some(d)) = (c.joint, unsafe { data(c.data) }) else {
+            continue;
+        };
+        track(c, d);
+        if let DataKind::Breakable(b) = &d.kind {
+            let impulse = unsafe { (*c.world).backend.joint_impulse(j) };
+            if impulse.is_some_and(|(i, _)| i.length() > b.threshold) {
+                c.broken = true;
+                detach(c);
+                if b.remove_on_break {
+                    removed.push(p as *mut c_void);
+                }
+            }
+        }
+    }
+    removed
+}
+
+/// Takes broken constraints out of their world, as Havok does when they break with
+/// RemoveFromWorldOnBrake (MyLandingGear sees it out of the world and unlocks)
+pub fn remove_broken(cs: Vec<*mut c_void>) {
+    for c in cs {
+        let w = unsafe { constraint(c).world };
+        if !w.is_null() {
+            HkWorld_RemoveConstraint(w as *mut c_void, c);
+        }
     }
 }
 
@@ -234,6 +291,25 @@ fn turned((p, r): (V3, Q), a: f64) -> (V3, Q) {
 
 fn desc(c: &mut Constraint, d: &Data) -> JointDesc {
     match &d.kind {
+        DataKind::Breakable(b) => match unsafe { data(b.inner) } {
+            Some(inner) => desc(c, inner),
+            None => fixed_desc(d),
+        },
+        DataKind::Malleable { inner, strength } => match unsafe { data(*inner) } {
+            Some(i) => JointDesc {
+                softness: (*strength < 1.0).then(|| malleable_hz(*strength)),
+                ..desc(c, i)
+            },
+            None => fixed_desc(d),
+        },
+        DataKind::Prismatic { limits } => JointDesc {
+            kind: JointKind::Prismatic {
+                limits: (limits.1 - limits.0 < 1e13).then_some(*limits),
+            },
+            f1: d.f1,
+            f2: d.f2,
+            softness: None,
+        },
         DataKind::Wheel(w) => {
             let lim = w.limits_on.then(|| limit_frame(c, d, w.limits)).flatten();
             JointDesc {
@@ -245,6 +321,7 @@ fn desc(c: &mut Constraint, d: &Data) -> JointDesc {
                 },
                 f1: d.f1,
                 f2: turned(w.frame_b(), lim.map_or(0.0, |l| l.0)),
+                softness: None,
             }
         }
         DataKind::Hinge(h) => {
@@ -259,17 +336,23 @@ fn desc(c: &mut Constraint, d: &Data) -> JointDesc {
                 },
                 f1: d.f1,
                 f2: turned(d.f2, lim.map_or(0.0, |l| l.0)),
+                softness: None,
             }
         }
-        DataKind::Fixed | DataKind::Ragdoll => JointDesc {
-            kind: if matches!(d.kind, DataKind::Fixed) {
-                JointKind::Fixed
-            } else {
-                JointKind::Ball
-            },
-            f1: d.f1,
-            f2: d.f2,
+        DataKind::Ragdoll => JointDesc {
+            kind: JointKind::Ball,
+            ..fixed_desc(d)
         },
+        DataKind::Fixed => fixed_desc(d),
+    }
+}
+
+fn fixed_desc(d: &Data) -> JointDesc {
+    JointDesc {
+        kind: JointKind::Fixed,
+        f1: d.f1,
+        f2: d.f2,
+        softness: None,
     }
 }
 
@@ -279,7 +362,7 @@ fn attach(c: &mut Constraint) {
     let (Some(d), false) = (unsafe { data(c.data) }, c.world.is_null()) else {
         return;
     };
-    if c.joint.is_some() || !c.enabled {
+    if c.joint.is_some() || !c.enabled || c.broken {
         return;
     }
     let (a, b) = unsafe { (body(c.a).backend_id, body(c.b).backend_id) };
@@ -306,11 +389,22 @@ pub fn reattach(_w: &mut World, b: *mut c_void) {
     }
 }
 
+/// The data a breakable or malleable constraint wraps
+fn inner(d: *mut c_void) -> *mut c_void {
+    match unsafe { data(d) } {
+        Some(Data {
+            kind: DataKind::Breakable(Breakable { inner, .. }) | DataKind::Malleable { inner, .. },
+            ..
+        }) => *inner,
+        _ => std::ptr::null_mut(),
+    }
+}
+
 /// Pushes changed frames or motor settings of `d` to the joints using it.
 fn refresh(d: *mut c_void) {
     for &p in LIVE.lock().unwrap().iter() {
         let c = unsafe { constraint(p as *mut c_void) };
-        if c.data == d {
+        if c.data == d || inner(c.data) == d {
             if let (Some(j), Some(dd)) = (c.joint, unsafe { data(d) }) {
                 let jd = desc(c, dd);
                 unsafe { (*c.world).backend.update_joint(j, &jd) };
@@ -494,6 +588,7 @@ pub extern "C" fn HkConstraint_Create(
         listeners: vec![],
         angle: 0.0,
         raw: None,
+        broken: false,
         reported: None,
     })) as *mut c_void
 }
@@ -984,4 +1079,203 @@ pub extern "C" fn HkLimitedHingeConstraintData_GetCurrentAngle(c: *mut c_void) -
 pub extern "C" fn HkLimitedHingeConstraintData_SetCurrentAngle(c: *mut c_void, angle: f32) {
     defer_in_step!(HkLimitedHingeConstraintData_SetCurrentAngle(c, angle));
     set_current_angle(c, angle)
+}
+
+// ---- breakable, malleable and prismatic (landing gear, ladders, connectors, merge) ----
+
+#[no_mangle]
+pub extern "C" fn HkBreakableConstraintData_Create(inner: *mut c_void) -> *mut c_void {
+    new_data(DataKind::Breakable(Breakable {
+        inner,
+        threshold: f64::INFINITY,
+        remove_on_break: false,
+        reapply_velocity: false,
+    }))
+}
+
+unsafe fn breakable<'a>(p: *mut c_void) -> Option<&'a mut Breakable> {
+    match data(p) {
+        Some(Data {
+            kind: DataKind::Breakable(b),
+            ..
+        }) => Some(b),
+        _ => None,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn HkBreakableConstraintData_SetThreshold(d: *mut c_void, v: f32) {
+    let _g = lock();
+    if let Some(b) = unsafe { breakable(d) } {
+        b.threshold = v as f64;
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn HkBreakableConstraintData_GetThreshold(d: *mut c_void) -> f32 {
+    unsafe { breakable(d) }.map_or(0.0, |b| b.threshold as f32)
+}
+
+#[no_mangle]
+pub extern "C" fn HkBreakableConstraintData_SetRemoveFromWorldOnBrake(d: *mut c_void, v: u8) {
+    if let Some(b) = unsafe { breakable(d) } {
+        b.remove_on_break = flag(v);
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn HkBreakableConstraintData_GetRemoveFromWorldOnBrake(d: *mut c_void) -> i32 {
+    unsafe { breakable(d) }.is_some_and(|b| b.remove_on_break) as i32
+}
+
+/// Stored only: the shim doesn't give the bodies back the impulse of the step the
+/// constraint broke in
+#[no_mangle]
+pub extern "C" fn HkBreakableConstraintData_SetReapplyVelocityOnBreak(d: *mut c_void, v: u8) {
+    if let Some(b) = unsafe { breakable(d) } {
+        b.reapply_velocity = flag(v);
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn HkBreakableConstraintData_GetReapplyVelocityOnBreak(d: *mut c_void) -> i32 {
+    unsafe { breakable(d) }.is_some_and(|b| b.reapply_velocity) as i32
+}
+
+#[no_mangle]
+pub extern "C" fn HkBreakableConstraintData_GetIsBroken(_d: *mut c_void, c: *mut c_void) -> i32 {
+    (!c.is_null() && unsafe { constraint(c) }.broken) as i32
+}
+
+#[no_mangle]
+pub extern "C" fn HkMalleableConstraintData_Create(inner: *mut c_void) -> *mut c_void {
+    new_data(DataKind::Malleable {
+        inner,
+        strength: 1.0,
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn HkMalleableConstraintData_SetStrength(d: *mut c_void, v: f32) {
+    defer_in_step!(HkMalleableConstraintData_SetStrength(d, v));
+    let _g = lock();
+    if let Some(Data {
+        kind: DataKind::Malleable { strength, .. },
+        ..
+    }) = unsafe { data(d) }
+    {
+        if *strength == v as f64 {
+            return;
+        }
+        *strength = v as f64;
+    }
+    refresh(d);
+}
+
+#[no_mangle]
+pub extern "C" fn HkMalleableConstraintData_GetStrength(d: *mut c_void) -> f32 {
+    match unsafe { data(d) } {
+        Some(Data {
+            kind: DataKind::Malleable { strength, .. },
+            ..
+        }) => *strength as f32,
+        _ => 0.0,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn HkPrismaticConstraintData_Create() -> *mut c_void {
+    new_data(DataKind::Prismatic { limits: NO_LIMITS })
+}
+
+#[no_mangle]
+pub extern "C" fn HkPrismaticConstraintData_SetInBodySpaceInternal(
+    d: *mut c_void,
+    pivot_a: Vector3,
+    pivot_b: Vector3,
+    axis_a: Vector3,
+    axis_b: Vector3,
+    perp_a: Vector3,
+    perp_b: Vector3,
+) {
+    defer_in_step!(HkPrismaticConstraintData_SetInBodySpaceInternal(
+        d, pivot_a, pivot_b, axis_a, axis_b, perp_a, perp_b
+    ));
+    let _g = lock();
+    if let Some(dd) = unsafe { data(d) } {
+        dd.f1 = frame(pivot_a, axis_a, perp_a);
+        dd.f2 = frame(pivot_b, axis_b, perp_b);
+    }
+    refresh(d);
+}
+
+#[no_mangle]
+pub extern "C" fn HkPrismaticConstraintData_SetInWorldSpace(
+    d: *mut c_void,
+    ta: Matrix,
+    tb: Matrix,
+    pivot: Vector3,
+    axis: Vector3,
+) {
+    defer_in_step!(HkPrismaticConstraintData_SetInWorldSpace(
+        d, ta, tb, pivot, axis
+    ));
+    let _g = lock();
+    let [pa, pb, xa, xb] = world_to_bodies(ta, tb, pivot, axis);
+    let perp = v3(axis).any_orthonormal_vector();
+    let (_, ra) = decompose(&ta);
+    let (_, rb) = decompose(&tb);
+    if let Some(dd) = unsafe { data(d) } {
+        dd.f1 = frame_v(pa, xa, ra.inverse() * perp);
+        dd.f2 = frame_v(pb, xb, rb.inverse() * perp);
+    }
+    refresh(d);
+}
+
+fn set_prismatic_limit(d: *mut c_void, max: bool, v: f32) {
+    let _g = lock();
+    if let Some(Data {
+        kind: DataKind::Prismatic { limits },
+        ..
+    }) = unsafe { data(d) }
+    {
+        if max {
+            limits.1 = v as f64;
+        } else {
+            limits.0 = v as f64;
+        }
+    }
+    refresh(d);
+}
+
+#[no_mangle]
+pub extern "C" fn HkPrismaticConstraintData_SetMinimumLinearLimit(d: *mut c_void, v: f32) {
+    defer_in_step!(HkPrismaticConstraintData_SetMinimumLinearLimit(d, v));
+    set_prismatic_limit(d, false, v)
+}
+
+#[no_mangle]
+pub extern "C" fn HkPrismaticConstraintData_SetMaximumLinearLimit(d: *mut c_void, v: f32) {
+    defer_in_step!(HkPrismaticConstraintData_SetMaximumLinearLimit(d, v));
+    set_prismatic_limit(d, true, v)
+}
+
+fn prismatic_limits(d: *mut c_void) -> (f64, f64) {
+    match unsafe { data(d) } {
+        Some(Data {
+            kind: DataKind::Prismatic { limits },
+            ..
+        }) => *limits,
+        _ => (0.0, 0.0),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn HkPrismaticConstraintData_GetMinimumLinearLimit(d: *mut c_void) -> f32 {
+    prismatic_limits(d).0 as f32
+}
+
+#[no_mangle]
+pub extern "C" fn HkPrismaticConstraintData_GetMaximumLinearLimit(d: *mut c_void) -> f32 {
+    prismatic_limits(d).1 as f32
 }

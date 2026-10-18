@@ -94,56 +94,6 @@ pub extern "C" fn HkBreakOffPartsUtil_SetMaxConstraintImpulse(
     stub("HkBreakOffPartsUtil_SetMaxConstraintImpulse");
 }
 #[no_mangle]
-pub extern "C" fn HkBreakableConstraintData_Create(_data: *mut c_void) -> *mut c_void {
-    stub("HkBreakableConstraintData_Create");
-    placeholder("HkBreakableConstraintData_Create")
-}
-#[no_mangle]
-pub extern "C" fn HkBreakableConstraintData_GetThreshold(_instance: *mut c_void) -> f32 {
-    stub("HkBreakableConstraintData_GetThreshold");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkBreakableConstraintData_SetThreshold(_instance: *mut c_void, _value: f32) {
-    stub("HkBreakableConstraintData_SetThreshold");
-}
-#[no_mangle]
-pub extern "C" fn HkBreakableConstraintData_GetRemoveFromWorldOnBrake(
-    _instance: *mut c_void,
-) -> i32 {
-    stub("HkBreakableConstraintData_GetRemoveFromWorldOnBrake");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkBreakableConstraintData_SetRemoveFromWorldOnBrake(
-    _instance: *mut c_void,
-    _value: u8,
-) {
-    stub("HkBreakableConstraintData_SetRemoveFromWorldOnBrake");
-}
-#[no_mangle]
-pub extern "C" fn HkBreakableConstraintData_GetReapplyVelocityOnBreak(
-    _instance: *mut c_void,
-) -> i32 {
-    stub("HkBreakableConstraintData_GetReapplyVelocityOnBreak");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkBreakableConstraintData_SetReapplyVelocityOnBreak(
-    _instance: *mut c_void,
-    _value: u8,
-) {
-    stub("HkBreakableConstraintData_SetReapplyVelocityOnBreak");
-}
-#[no_mangle]
-pub extern "C" fn HkBreakableConstraintData_GetIsBroken(
-    _instance: *mut c_void,
-    _constraint: *mut c_void,
-) -> i32 {
-    stub("HkBreakableConstraintData_GetIsBroken");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
 pub extern "C" fn HkBvCompressedMeshShape_CreateWithSimpleMesh(
     _simpleMeshShape: *mut c_void,
 ) -> *mut c_void {
@@ -1330,20 +1280,6 @@ pub extern "C" fn HkListShape_IsChildEnabled(_instance: *mut c_void, _shapeKey: 
     unsafe { std::mem::zeroed() }
 }
 #[no_mangle]
-pub extern "C" fn HkMalleableConstraintData_Create(_data: *mut c_void) -> *mut c_void {
-    stub("HkMalleableConstraintData_Create");
-    placeholder("HkMalleableConstraintData_Create")
-}
-#[no_mangle]
-pub extern "C" fn HkMalleableConstraintData_GetStrength(_instance: *mut c_void) -> f32 {
-    stub("HkMalleableConstraintData_GetStrength");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkMalleableConstraintData_SetStrength(_instance: *mut c_void, _value: f32) {
-    stub("HkMalleableConstraintData_SetStrength");
-}
-#[no_mangle]
 pub extern "C" fn HkMassChangerUtil_Create(
     _body: *mut c_void,
     _otherBodyLayerMask: i32,
@@ -1418,57 +1354,6 @@ pub extern "C" fn HkMotion_GetDeactivationClass(_instance: *mut c_void) -> i32 {
 #[no_mangle]
 pub extern "C" fn HkMotion_SetDeactivationClass(_instance: *mut c_void, _value: i32) {
     stub("HkMotion_SetDeactivationClass");
-}
-#[no_mangle]
-pub extern "C" fn HkPrismaticConstraintData_Create() -> *mut c_void {
-    stub("HkPrismaticConstraintData_Create");
-    placeholder("HkPrismaticConstraintData_Create")
-}
-#[no_mangle]
-pub extern "C" fn HkPrismaticConstraintData_SetInWorldSpace(
-    _instance: *mut c_void,
-    _bodyATransform: Matrix,
-    _bodyBTransform: Matrix,
-    _pivot: Vector3,
-    _axis: Vector3,
-) {
-    stub("HkPrismaticConstraintData_SetInWorldSpace");
-}
-#[no_mangle]
-pub extern "C" fn HkPrismaticConstraintData_SetInBodySpaceInternal(
-    _instance: *mut c_void,
-    _bodyA: Vector3,
-    _bodyB: Vector3,
-    _axisA: Vector3,
-    _axisB: Vector3,
-    _axisAperp: Vector3,
-    _axisBperp: Vector3,
-) {
-    stub("HkPrismaticConstraintData_SetInBodySpaceInternal");
-}
-#[no_mangle]
-pub extern "C" fn HkPrismaticConstraintData_GetMaximumLinearLimit(_instance: *mut c_void) -> f32 {
-    stub("HkPrismaticConstraintData_GetMaximumLinearLimit");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkPrismaticConstraintData_SetMaximumLinearLimit(
-    _instance: *mut c_void,
-    _value: f32,
-) {
-    stub("HkPrismaticConstraintData_SetMaximumLinearLimit");
-}
-#[no_mangle]
-pub extern "C" fn HkPrismaticConstraintData_GetMinimumLinearLimit(_instance: *mut c_void) -> f32 {
-    stub("HkPrismaticConstraintData_GetMinimumLinearLimit");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkPrismaticConstraintData_SetMinimumLinearLimit(
-    _instance: *mut c_void,
-    _value: f32,
-) {
-    stub("HkPrismaticConstraintData_SetMinimumLinearLimit");
 }
 #[no_mangle]
 pub extern "C" fn HkPrismaticConstraintData_GetMaxFrictionForce(_instance: *mut c_void) -> f32 {

@@ -153,6 +153,10 @@ pub enum JointKind {
         /// The angle stays within this either side of 0
         limit: Option<f64>,
     },
+    /// Slides along the frames' X axis (HkPrismaticConstraintData), within the limits
+    Prismatic {
+        limits: Option<(f64, f64)>,
+    },
     /// Wheel on a suspension (HkCustomWheelConstraintData). Frame 1 is on the wheel with
     /// X its axle, frame 2 on the chassis with X the steered axle and Y the suspension
     /// axis; the wheel moves along that Y and spins about X.
@@ -181,12 +185,17 @@ impl JointKind {
 /// left a rotor at 91 % of its speed against the body's angular damping)
 const MOTOR_GAIN: f64 = 1000.0;
 
+/// Damping ratio of soft (malleable) joints
+const JOINT_DAMPING_RATIO: f64 = 0.5;
+
 /// A joint between two bodies, with its frame in each body's space
 #[derive(Clone, Copy, Debug)]
 pub struct JointDesc {
     pub kind: JointKind,
     pub f1: (V3, Q),
     pub f2: (V3, Q),
+    /// Natural frequency (Hz) of the locked axes, None: rigid (a malleable constraint)
+    pub softness: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -213,6 +222,9 @@ pub trait Backend: Send {
     fn add_joint(&mut self, a: u64, b: u64, joint: &JointDesc) -> Option<u64>;
     fn update_joint(&mut self, id: u64, joint: &JointDesc);
     fn remove_joint(&mut self, id: u64);
+    /// The linear impulse a joint applied in the last step (in world space) and where:
+    /// Havok breaks a breakable constraint on it
+    fn joint_impulse(&self, id: u64) -> Option<(V3, V3)>;
     fn step(&mut self, dt: f64, hook: &dyn ContactHook);
     /// The touching pairs whose bodies `want` accepts, after the step
     fn contacts(&self, want: &dyn Fn(u64, u64) -> bool, out: &mut Vec<PairContacts>);
@@ -610,6 +622,19 @@ impl RapierBackend {
             }
             return b.build();
         }
+        if let JointKind::Prismatic { limits } = j.kind {
+            let mut b = GenericJointBuilder::new(JointAxesMask::LOCKED_PRISMATIC_AXES)
+                .local_frame1(Pose::from_parts(j.f1.0, j.f1.1))
+                .local_frame2(Pose::from_parts(j.f2.0, j.f2.1))
+                .contacts_enabled(false);
+            if let Some((lo, hi)) = limits {
+                b = b.limits(JointAxis::LinX, [lo, hi]);
+            }
+            if let Some(hz) = j.softness {
+                b = b.softness(SpringCoefficients::new(hz, JOINT_DAMPING_RATIO));
+            }
+            return b.build();
+        }
         let (axes, motor, limit) = match j.kind {
             JointKind::Fixed => (JointAxesMask::LOCKED_FIXED_AXES, None, None),
             JointKind::Ball => (JointAxesMask::LOCKED_SPHERICAL_AXES, None, None),
@@ -622,7 +647,7 @@ impl RapierBackend {
                 motor.or(friction.map(|f| (0.0, f))),
                 limit,
             ),
-            JointKind::Wheel { .. } => unreachable!(),
+            JointKind::Wheel { .. } | JointKind::Prismatic { .. } => unreachable!(),
         };
         let (f1, f2) = if j.kind.b_first() {
             (j.f2, j.f1)
@@ -640,6 +665,9 @@ impl RapierBackend {
         }
         if let Some(h) = limit {
             b = b.limits(JointAxis::AngX, [-h, h]);
+        }
+        if let Some(hz) = j.softness {
+            b = b.softness(SpringCoefficients::new(hz, JOINT_DAMPING_RATIO));
         }
         b.build()
     }
@@ -894,6 +922,15 @@ impl Backend for RapierBackend {
         {
             joint.data = Self::joint(j);
         }
+    }
+
+    fn joint_impulse(&self, id: u64) -> Option<(V3, V3)> {
+        let j = self.w.impulse_joints.get(*self.joints.get(&id)?)?;
+        let b1 = self.w.bodies.get(j.body1())?;
+        let frame = b1.position() * j.data.local_frame1;
+        // Over all the step's substeps (vendored Rapier: step_impulses)
+        let local = V3::new(j.step_impulses[0], j.step_impulses[1], j.step_impulses[2]);
+        Some((frame.rotation * local, frame.translation))
     }
 
     fn remove_joint(&mut self, id: u64) {

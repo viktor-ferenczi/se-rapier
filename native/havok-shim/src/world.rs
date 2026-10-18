@@ -773,7 +773,7 @@ pub extern "C" fn HkWorld_InitMtStep(w: *mut c_void, _queue: *mut c_void, dt: f3
         crate::voxels::request(shape, cells);
     }
     let mut activations = vec![];
-    let jobs = {
+    let (jobs, broken) = {
         let _g = lock();
         let wd = unsafe { world(w) };
         wd.sync_voxels();
@@ -849,8 +849,8 @@ pub extern "C" fn HkWorld_InitMtStep(w: *mut c_void, _queue: *mut c_void, dt: f3
                 }
             }
         }
-        crate::constraints::track_angles();
-        jobs
+        let broken = crate::constraints::after_step();
+        (jobs, broken)
     };
     jobs.break_off();
     {
@@ -875,6 +875,7 @@ pub extern "C" fn HkWorld_InitMtStep(w: *mut c_void, _queue: *mut c_void, dt: f3
         }
     }
     jobs.events(&mut unsafe { world(w) }.contacts);
+    crate::constraints::remove_broken(broken);
     let _g = lock();
     unsafe { world(w) }.contacts.forget(&jobs.removed);
     1
