@@ -351,6 +351,14 @@ fn wheel_softness() -> f64 {
     *K.get_or_init(|| env_param("HAVOK_SHIM_WHEEL_SOFTNESS", 60.0))
 }
 
+/// Factor on a wheel contact's combined friction, HAVOK_SHIM_WHEEL_FRICTION (step 10).
+/// With 0.45 a large grid rover accelerates, turns and brakes as Havok's does in game at
+/// the wheel friction settings 0.1, 0.25 and 0.5 (tests/probe rover).
+fn wheel_friction() -> f64 {
+    static K: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *K.get_or_init(|| env_param("HAVOK_SHIM_WHEEL_FRICTION", 0.45))
+}
+
 /// Tangential speed at a contact above which it counts as sliding (kinetic friction)
 const SLIP_SPEED: f64 = 0.05;
 
@@ -410,8 +418,10 @@ impl PhysicsHooks for Hooks<'_> {
             return;
         };
         let (c1, c2) = (&ctx.colliders[ctx.collider1], &ctx.colliders[ctx.collider2]);
+        // Havok's combination of the bodies' friction
+        let combined = (c1.friction() * c2.friction()).max(0.0).sqrt();
         let mut mat = Material {
-            friction: (c1.friction() * c2.friction()).max(0.0).sqrt(),
+            friction: combined,
             restitution: (c1.restitution() * c2.restitution()).max(0.0).sqrt(),
             enabled: true,
             wheel: false,
@@ -474,7 +484,11 @@ impl PhysicsHooks for Hooks<'_> {
             .fold(0.0, f64::max);
         let voxel = c1.shape().as_trimesh().is_some() || c2.shape().as_trimesh().is_some();
         *m.friction = if mat.wheel {
-            mat.friction
+            // MyWheel sets its friction on a contact point only at an impact (MyGridPhysics
+            // skips contacts with the terrain slower than 0.3 m/s); Havok's rolling wheel
+            // keeps the bodies' combined friction, and the shim's pair-wide properties would
+            // keep the impact's
+            combined * wheel_friction()
         } else if slip > SLIP_SPEED {
             mat.friction * kinetic_factor(voxel, slip)
         } else if voxel {
