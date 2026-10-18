@@ -36,6 +36,7 @@ Environment variables until the plugin has settings (step 10):
 | `HAVOK_SHIM_BREAK_CAP` | 2 | Impulse cap at the break-off limit (a contact that would break is dropped for the step and the limit's impulse applied instead, as Havok clips it): 2 on an impact's first step, 1 on every step, 0 off |
 | `HAVOK_SHIM_WHEEL_STIFFNESS` | 310000 | Suspension spring stiffness per unit of the game's suspension strength and of effective mass (a 1500 kg corner sags 3 cm at strength 0.005, as in Havok) |
 | `HAVOK_SHIM_WHEEL_DAMPING` | 600 | Suspension damping per unit of the game's damping and of effective mass |
+| `HAVOK_SHIM_WHEEL_FRICTION` | 0.45 | Factor on a wheel contact's combined friction (a rover accelerates and turns as Havok's at the game's wheel friction settings 0.1 to 0.5) |
 | `HAVOK_SHIM_WHEEL_SOFTNESS` | 60 | Natural frequency (Hz) of the wheel joints' locked axes; Rapier's default corrects a joint error in one substep, and a wheel steered at once then spins the vehicle |
 | `HAVOK_SHIM_BREAK_POINTS` | 1 | Contact points a break-off parts callback reports, the deepest first; the game deforms the grid at each |
 
