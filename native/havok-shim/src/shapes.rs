@@ -953,3 +953,10 @@ pub extern "C" fn HkShape_GetLocalAABB(
     out(out_min, to_v3(lo));
     out(out_max, to_v3(hi));
 }
+
+/// Havok's default convex radius; HkConvexShape reads it once for the shapes the game
+/// builds with the default
+#[no_mangle]
+pub extern "C" fn HkConvexShape_GetDefaultConvexRadius() -> f32 {
+    0.05
+}
