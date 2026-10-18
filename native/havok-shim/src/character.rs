@@ -86,12 +86,17 @@ pub extern "C" fn HkCharacterRigidBodyCinfo_GetShape(p: *mut c_void) -> *mut c_v
 }
 
 #[no_mangle]
-pub extern "C" fn HkCharacterRigidBody_Create(c: *mut c_void, _max_speed: f32) -> *mut c_void {
+pub extern "C" fn HkCharacterRigidBody_Create(c: *mut c_void, max_speed: f32) -> *mut c_void {
     let info = unsafe { cinfo(c) };
     let (slope, up) = (info.char_max_slope, info.char_up);
     let b = new_body(info);
-    // Havok's character body doesn't bounce
-    unsafe { (body(b).motion_type, body(b).restitution) = (MT_CHARACTER, 0.0) };
+    // Havok's character body doesn't bounce, and its speed limit is the one given here
+    // (the game sets the construction info's limit to a million)
+    unsafe {
+        let b = body(b);
+        (b.motion_type, b.restitution) = (MT_CHARACTER, 0.0);
+        b.max_linear_velocity = max_speed;
+    }
     Box::into_raw(Box::new(Character {
         body: b,
         state: IN_AIR,
@@ -275,9 +280,10 @@ pub extern "C" fn HkCharacterRigidBody_SetWalkingState(
     _shape: *mut c_void,
     _jump_height: f32,
     _gain: f32,
-    _max_speed: f32,
+    max_speed: f32,
 ) {
     let c = unsafe { ch(c) };
+    unsafe { body(c.body).max_linear_velocity = max_speed };
     if c.state == FLYING {
         c.state = IN_AIR;
     }
@@ -287,10 +293,12 @@ pub extern "C" fn HkCharacterRigidBody_SetWalkingState(
 pub extern "C" fn HkCharacterRigidBody_SetFlyingState(
     c: *mut c_void,
     _shape: *mut c_void,
-    _max_speed: f32,
+    max_speed: f32,
     _max_acceleration: f32,
 ) {
-    unsafe { ch(c).state = FLYING }
+    let c = unsafe { ch(c) };
+    c.state = FLYING;
+    unsafe { body(c.body).max_linear_velocity = max_speed };
 }
 
 /// Crouching swaps the body's shape

@@ -113,7 +113,7 @@ pub struct Body {
     inertia: V3,
     linear_damping: f64,
     angular_damping: f64,
-    max_linear_velocity: f32,
+    pub(crate) max_linear_velocity: f32,
     max_angular_velocity: f32,
     pub friction: f64,
     pub restitution: f64,
