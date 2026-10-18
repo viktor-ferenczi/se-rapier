@@ -1286,3 +1286,29 @@ pub extern "C" fn HkPrismaticConstraintData_GetMinimumLinearLimit(d: *mut c_void
 pub extern "C" fn HkPrismaticConstraintData_GetMaximumLinearLimit(d: *mut c_void) -> f32 {
     prismatic_limits(d).1 as f32
 }
+
+/// HkConstraint.GetAttachedConstraints: the constraints in a world that a body takes part
+/// in, handed to the game's reader (MyPhysicsBody notifies them when the body leaves the
+/// world and comes back)
+#[no_mangle]
+pub extern "C" fn HkConstraint_FindConnectedConstraints(
+    rb: *mut c_void,
+    reader: Option<extern "C" fn(*mut c_void, i32, *mut c_void)>,
+    user: *mut c_void,
+) {
+    let found: Vec<*mut c_void> = {
+        let _g = lock();
+        LIVE.lock()
+            .unwrap()
+            .iter()
+            .map(|&p| p as *mut c_void)
+            .filter(|&p| {
+                let c = unsafe { constraint(p) };
+                !c.world.is_null() && (c.a == rb || c.b == rb)
+            })
+            .collect()
+    };
+    if let Some(read) = reader {
+        read(found.as_ptr() as *mut c_void, found.len() as i32, user);
+    }
+}

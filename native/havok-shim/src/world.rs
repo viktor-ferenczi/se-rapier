@@ -97,6 +97,11 @@ const LOST_CHECK_STEPS: u64 = 30;
 const QUALITY_MOVING: i32 = 4;
 const QUALITY_BULLET: i32 = 6;
 
+/// Havok's continuous collision covers the moving, critical and bullet qualities
+fn ccd(quality: i32) -> bool {
+    (QUALITY_MOVING..=QUALITY_BULLET).contains(&quality)
+}
+
 #[repr(C)]
 pub struct Body {
     mem: EntityMem,
@@ -404,7 +409,7 @@ impl World {
             restitution: b.restitution,
             layer: l,
             layer_mask: self.collides_with[l as usize],
-            ccd: (QUALITY_MOVING..=QUALITY_BULLET).contains(&b.quality),
+            ccd: ccd(b.quality),
             user: b as *mut Body as u64,
             can_sleep: b.can_sleep,
             prims,
@@ -1698,6 +1703,24 @@ pub extern "C" fn HkWheelResponseModifierUtil_Create(
     let _g = lock();
     unsafe { body(rb).wheel = true };
     Box::into_raw(Box::new(rb)) as *mut c_void
+}
+
+/// MyGridPhysics' TOI optimizer switches a grid between Moving and Debris quality
+#[no_mangle]
+pub extern "C" fn HkEntity_SetQuality(e: *mut c_void, quality: i32) {
+    defer_in_step!(HkEntity_SetQuality(e, quality));
+    let _g = lock();
+    let b = unsafe { body(e) };
+    b.quality = quality;
+    if let (Some(id), false) = (b.backend_id, b.world.is_null()) {
+        unsafe { (*b.world).backend.set_ccd(id, ccd(quality)) };
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn HkEntity_GetQuality(e: *mut c_void) -> i32 {
+    let _g = lock();
+    unsafe { body(e).quality }
 }
 
 /// The property Havok's mass changer util needs on its body (ABI bench masschanger)

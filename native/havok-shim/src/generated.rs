@@ -663,14 +663,6 @@ pub extern "C" fn HkConstraint_AddCenterOfMassModifierAtom(
     stub("HkConstraint_AddCenterOfMassModifierAtom");
 }
 #[no_mangle]
-pub extern "C" fn HkConstraint_FindConnectedConstraints(
-    _rigidBody: *mut c_void,
-    _reader: *mut c_void,
-    _userData: *mut c_void,
-) {
-    stub("HkConstraint_FindConnectedConstraints");
-}
-#[no_mangle]
 pub extern "C" fn HkConstraintData_GetMaximumLinearImpulse(_instance: *mut c_void) -> f32 {
     stub("HkConstraintData_GetMaximumLinearImpulse");
     unsafe { std::mem::zeroed() }
@@ -909,15 +901,6 @@ pub extern "C" fn HKEntity_AddEntityListener(_instance: *mut c_void, _listener: 
 #[no_mangle]
 pub extern "C" fn HKEntity_RemoveEntityListener(_instance: *mut c_void, _listener: *mut c_void) {
     stub("HKEntity_RemoveEntityListener");
-}
-#[no_mangle]
-pub extern "C" fn HkEntity_GetQuality(_instance: *mut c_void) -> i32 {
-    stub("HkEntity_GetQuality");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkEntity_SetQuality(_instance: *mut c_void, _value: i32) {
-    stub("HkEntity_SetQuality");
 }
 #[no_mangle]
 pub extern "C" fn HkEntity_IsFixed(_instance: *mut c_void) -> i32 {

@@ -253,6 +253,8 @@ pub trait Backend: Send {
     /// Puts a body to sleep or wakes it
     fn set_sleeping(&mut self, id: u64, sleep: bool);
     fn set_can_sleep(&mut self, id: u64, can: bool);
+    /// Continuous collision detection on or off (Havok's quality type)
+    fn set_ccd(&mut self, id: u64, on: bool);
     /// Sweeps a body's shape by `dir * dist` against the rest of the world: the body it
     /// hits first (its `user` value), the hit point and the normal there, and how far
     fn sweep(&self, id: u64, dir: V3, dist: f64) -> Option<(u64, V3, V3, f64)>;
@@ -1272,6 +1274,16 @@ impl Backend for RapierBackend {
             } else {
                 b.wake_up(true);
             }
+        }
+    }
+
+    fn set_ccd(&mut self, id: u64, on: bool) {
+        if let Some(b) = self
+            .bodies
+            .get(&id)
+            .and_then(|e| self.w.bodies.get_mut(e.handle))
+        {
+            b.enable_ccd(on && b.is_dynamic());
         }
     }
 
