@@ -126,6 +126,32 @@ public class Plugin : IPlugin
     public void Dispose() { }
 }
 
+// The game's physics step time: MyPhysics.StepWorldsInternal steps every cluster's world,
+// the engine's step and the contact callbacks it runs, on the update thread.
+[HarmonyPatch(typeof(Sandbox.Engine.Physics.MyPhysics), "StepWorldsInternal")]
+public static class StepTimer
+{
+    private static readonly System.Diagnostics.Stopwatch Watch = new();
+    private static readonly List<double> Samples = new();
+
+    public static void Prefix() => Watch.Restart();
+
+    public static void Postfix() => Samples.Add(Watch.Elapsed.TotalMilliseconds);
+
+    public static void Clear() => Samples.Clear();
+
+    /// Mean, median, 95th percentile and maximum step time in ms since index `from`
+    public static string Stats(int from)
+    {
+        var s = Samples.Skip(from).OrderBy(x => x).ToList();
+        if (s.Count == 0)
+            return "no steps";
+        return $"{s.Count} steps mean {s.Average():F2} p50 {s[s.Count / 2]:F2} p95 {s[(int)(s.Count * 0.95)]:F2} max {s[^1]:F2} ms";
+    }
+
+    public static int Count => Samples.Count;
+}
+
 // The player's input handler calls MoveAndRotate every frame with no input, which would
 // cancel a scenario's movement, so a scenario's movement replaces the input.
 [HarmonyPatch(typeof(MyCharacter), nameof(MyCharacter.MoveAndRotate))]
@@ -325,12 +351,16 @@ public static class Scenarios
             "slide_small" => new SlideSmall(),
             "grid_slide" => new GridSlide(),
             "char_ramp" => new CharRamp(),
+            "char_die" => new CharDie(),
             "wake" => new Wake(),
             _ when name.StartsWith("rover") => new Rover(name),
             "respawnrover" => new Rover(name, "RespawnRover"),
             "rotor" => new Rotor(),
             "connector" => new Couple("Connector"),
             "rays" => new Rays(),
+            "bump" => new Bump(),
+            _ when name.StartsWith("lifters") || name.StartsWith("pile") || name == "bigship" =>
+                new Load(name),
             "merge" => new Couple("LargeShipMergeBlock"),
             _ when name.StartsWith("in_") => new Inside(name),
             _ when name.StartsWith("ramp") => new Ramp(double.Parse(name.Substring(4))),
@@ -1489,6 +1519,42 @@ public static class Scenarios
         }
     }
 
+    // The character standing on the terrain dies after 1 s and falls as a ragdoll. Logs
+    // whether the ragdoll is active, its pelvis height above its lowest body and the size of
+    // the box around its bodies (both in the physics cluster's coordinates), which change
+    // when limbs bend further than their joints allow. Run it last:
+    // the character stays dead.
+    private class CharDie : Walker
+    {
+        // The respawn screen pauses the game about 4.7 s after the death
+        protected override double Duration => 5.5;
+        protected override Vector3D Feet => Surface + Up * 0.3;
+        private double nextRagdollLog = 1;
+
+        protected override void Drive(double t)
+        {
+            if (t >= 1 && t < 1.05 && !C.IsDead)
+                ((Sandbox.Game.Entities.Character.MyCharacter)C).DoDamage(
+                    1000,
+                    MyDamageType.Suicide,
+                    true
+                );
+            if (t < nextRagdollLog)
+                return;
+            nextRagdollLog = t + 0.5;
+            var r = C.Physics?.Ragdoll;
+            if (r == null)
+                return;
+            var points = r.RigidBodies.Select(b => (Vector3D)b.Position).ToList();
+            if (points.Count == 0)
+                return;
+            var box = BoundingBoxD.CreateFromPoints(points);
+            Plugin.Log(
+                $"{Name} t {t:F2} dead {C.IsDead} ragdoll {C.Physics.IsRagdollModeActive} bodies {points.Count} pelvis {points.Max(p => Vector3D.Dot(points[0] - p, Up)):F2} spread {box.Size.Length():F2}"
+            );
+        }
+    }
+
     // A small grid thrown at the ground at 25 m/s, 45 degrees down
     private class Throw : Scenario
     {
@@ -1508,6 +1574,143 @@ public static class Scenarios
     {
         protected override void Setup() =>
             Grid(MyCubeSize.Large, 3, 1, 5, Surface + Up * 2.5, (Vector3)(Tangent * 10));
+    }
+
+    // Physics load for timing the step (step 7, spike 5). lifters_N: N 3x3x3 large grids in
+    // a lattice 200 m up, each held by a force that keeps it bobbing, so none sleeps.
+    // pile_N: N 3x3x3 small grids dropped in columns of eight onto the ground. bigship: a
+    // 20x4x20 large grid (1,600 blocks) set on the ground. Logs the game's physics step
+    // time every 5 s and over the whole run after the first 3 s, and Havok's thread count.
+    private class Load : Scenario
+    {
+        private readonly string kind;
+        private readonly int n;
+        private double nextLog = 3;
+        private int from = -1;
+
+        protected override double Duration => 33;
+
+        public Load(string name)
+        {
+            var parts = name.Split('_');
+            kind = parts[0];
+            n = parts.Length > 1 ? int.Parse(parts[1]) : 1;
+        }
+
+        protected override void Setup()
+        {
+            var side = Vector3D.Cross(Up, Tangent);
+            if (kind == "lifters")
+            {
+                var k = (int)Math.Ceiling(Math.Sqrt(n));
+                for (var i = 0; i < n; i++)
+                    Grid(
+                        MyCubeSize.Large,
+                        3,
+                        3,
+                        3,
+                        Surface + Up * 200 + Tangent * (12 * (i % k)) + side * (12 * (i / k))
+                    );
+            }
+            else if (kind == "pile")
+            {
+                // Columns of eight in a square, 2 m apart: the 1.5 m grids land on each
+                // other and against their neighbors
+                var k = (int)Math.Ceiling(Math.Sqrt(n / 8.0));
+                for (var i = 0; i < n; i++)
+                {
+                    var column = i % (k * k);
+                    Grid(
+                        MyCubeSize.Small,
+                        3,
+                        3,
+                        3,
+                        Surface
+                            + Up * (3 + 2 * (i / (k * k)))
+                            + Tangent * (2 * (column % k))
+                            + side * (2 * (column / k))
+                    );
+                }
+            }
+            else
+                Grid(MyCubeSize.Large, 20, 4, 20, Surface + Up * 8);
+            var pool = AccessTools
+                .Field(typeof(Sandbox.Engine.Physics.MyPhysics), "m_threadPool")
+                ?.GetValue(null);
+            Plugin.Log(
+                $"{Name}: {Grids.Count} grids, Havok job threads {(pool as Havok.HkJobThreadPool)?.ThreadCount ?? -1}"
+            );
+        }
+
+        protected override void Step(double t)
+        {
+            if (kind == "lifters")
+                for (var i = 0; i < Grids.Count; i++)
+                {
+                    var p = Grids[i].Physics;
+                    if (p == null)
+                        continue;
+                    var g =
+                        Sandbox.Game.GameSystems.MyGravityProviderSystem.CalculateNaturalGravityInPoint(
+                            p.CenterOfMassWorld
+                        );
+                    var lift = -g * p.Mass * (float)(1 + 0.1 * Math.Sin(2 * t + i));
+                    p.AddForce(
+                        MyPhysicsForceType.APPLY_WORLD_FORCE,
+                        lift,
+                        p.CenterOfMassWorld,
+                        null
+                    );
+                }
+            if (t < 3 || t < nextLog)
+                return;
+            if (from < 0)
+                from = StepTimer.Count;
+            nextLog = t + 5;
+            Plugin.Log(
+                $"{Name} t {t:F1}: {StepTimer.Stats(Math.Max(from, StepTimer.Count - 300))}"
+            );
+        }
+
+        public override string Summary() =>
+            $"{StepTimer.Stats(Math.Max(from, 0))}; {base.Summary()}";
+    }
+
+    // Two 3x1x3 large grids released side by side 2 m apart 1 km above the ground, one
+    // moving at 8 m/s into the other: a collision of two moving bodies, which fall
+    // together, so gravity and the terrain don't take part. Logs both grids' speed along
+    // the push for 2 s.
+    private class Bump : Scenario
+    {
+        private double nextLog;
+
+        protected override double Duration => 3;
+
+        protected override MyEntity Tracked => Grids[1];
+
+        protected override void Setup()
+        {
+            Grid(
+                MyCubeSize.Large,
+                3,
+                1,
+                3,
+                Surface + Up * 1000 - Tangent * 9.5,
+                (Vector3)(Tangent * 8)
+            );
+            Grid(MyCubeSize.Large, 3, 1, 3, Surface + Up * 1000);
+        }
+
+        protected override void Step(double t)
+        {
+            if (t < nextLog || t > 2)
+                return;
+            nextLog = t + 0.1;
+            var (a, b) = (Grids[0].Physics.LinearVelocity, Grids[1].Physics.LinearVelocity);
+            Plugin.Log(
+                $"{Name} t {t:F2}: pushed {Vector3D.Dot(a, Tangent):F3} hit {Vector3D.Dot(b, Tangent):F3} m/s"
+            );
+        }
     }
 
     // A small grid resting on the ground; a 3 m sphere of terrain under it is cut away
