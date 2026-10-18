@@ -20,6 +20,9 @@
 //   character           the astronaut's HkCharacterRigidBody (MyCharacterProxy's settings)
 //                       on a floor, driven like MyCharacter.UpdateMovement: stand, walk,
 //                       jump, strafe, walk off the edge; prints state and motion per step
+//   breakable           a breakable fixed constraint under a growing force: when it breaks
+//   malleable           a malleable fixed (or prismatic) constraint pulling a box from 1 m
+//                       off at strengths from 1e-5 to 1
 //   rotor               a rotor top on a limited hinge with a velocity motor: turns,
 //                       limits, braking torque; prints the angle the game reads
 //   wheels              a chassis on four custom wheel constraints: settle, drive, coast,
@@ -765,6 +768,93 @@ static void rotor(void *queue, void *pool)
     }
 }
 
+// ---- breakable and malleable constraints (scenes breakable, malleable)
+
+// A 1 t box of large blocks hanging on a fixed constraint from a fixed block, no
+// gravity: a breakable one (landing gear) under a force growing by 1000 N per second
+// (BREAK_THRESHOLD, 5000); prints when and at what force it broke.
+static void breakable(void *queue, void *pool)
+{
+    Scene s;
+    // BREAK_GRAVITY=1: under gravity as well
+    WorldCInfo ci = game_world_cinfo(std::getenv("BREAK_GRAVITY") ? G : v(0, 0, 0));
+    s.world = HkWorld_CreateCInfo(&ci, nullptr);
+    HkWorld_MarkForWrite(s.world);
+    HkWorld_RegisterWithJobQueue(s.world, queue);
+    void *base = s.grid(v(0, 0, 0), 1, 1, 1, L, 0, true);
+    void *box = s.grid(v(0, -L, 0), 1, 1, 1, L, 1000);
+    HkRigidBody_SetEnableDeactivation(box, false);
+    void *fixed = HkFixedConstraintData_Create();
+    HkFixedConstraintData_SetInBodySpaceInternal(fixed, translation(v(0, -L / 2, 0)), translation(v(0, L / 2, 0)));
+    void *d = HkBreakableConstraintData_Create(fixed);
+    const char *e = std::getenv("BREAK_THRESHOLD");
+    float threshold = e ? float(std::atof(e)) : 5000;
+    HkBreakableConstraintData_SetThreshold(d, threshold);
+    // BREAK_KEEP=1: the broken constraint stays in the world, without the velocity reapplied
+    bool keep = std::getenv("BREAK_KEEP") != nullptr;
+    HkBreakableConstraintData_SetRemoveFromWorldOnBrake(d, !keep);
+    HkBreakableConstraintData_SetReapplyVelocityOnBreak(d, !keep);
+    void *c = HkConstraint_Create(base, box, d, 0);
+    HkWorld_AddConstraint(s.world, c);
+    const double dt = 1.0 / 60;
+    for (int i = 0; i < 60 * 60; ++i) {
+        double t = i * dt, f = 1000 * t;
+        HkRigidBody_ApplyForce(box, float(dt), v(0, -f, 0));
+        step(s, queue, pool, dt);
+        if (HkBreakableConstraintData_GetIsBroken(d, c) || !HkConstraint_IsInWorld(c)) {
+            Vector3 vel = HkRigidBody_GetLinearVelocity(box);
+            std::printf("threshold %.0f: broke at t %.3f force %.0f N (in world %d, box speed %.3f)\n", threshold, t, f, HkConstraint_IsInWorld(c),
+                        vel.Y);
+            return;
+        }
+    }
+    std::printf("threshold %.0f: held to %.0f N\n", threshold, 1000 * 60.0);
+}
+
+// The same box 1 m below where a malleable fixed constraint (MALLEABLE_KIND=prismatic:
+// a malleable prismatic along X, 1 m off along X and 1 m along Y; hinge: a hinge about
+// X) wants it, under gravity; prints the distance to the pivot along Y and X over time for each strength.
+static void malleable(void *queue, void *pool)
+{
+    std::string kind = std::getenv("MALLEABLE_KIND") ? std::getenv("MALLEABLE_KIND") : "fixed";
+    bool prismatic = kind == "prismatic";
+    for (float strength : {1e-5f, 1e-3f, 0.01f, 0.1f, 1.f}) {
+        Scene s;
+        WorldCInfo ci = game_world_cinfo(G);
+        s.world = HkWorld_CreateCInfo(&ci, nullptr);
+        HkWorld_MarkForWrite(s.world);
+        HkWorld_RegisterWithJobQueue(s.world, queue);
+        void *base = s.grid(v(0, 0, 0), 1, 1, 1, L, 0, true);
+        void *box = s.grid(v(prismatic ? 1 : 0, -L - 1, 0), 1, 1, 1, L, 1000);
+        HkRigidBody_SetEnableDeactivation(box, false);
+        void *inner;
+        if (kind == "hinge") {
+            // a hinge about X (MyShipConnector's magnet): the box swings, 1 m off its pivot
+            inner = HkHingeConstraintData_Create();
+            HkHingeConstraintData_SetInBodySpaceInternal(inner, v(0, -L / 2, 0), v(0, L / 2, 0), v(1, 0, 0), v(1, 0, 0));
+        } else if (prismatic) {
+            inner = HkPrismaticConstraintData_Create();
+            HkPrismaticConstraintData_SetInBodySpaceInternal(inner, v(0, -L / 2, 0), v(0, L / 2, 0), v(1, 0, 0), v(1, 0, 0), v(0, 1, 0), v(0, 1, 0));
+        } else {
+            inner = HkFixedConstraintData_Create();
+            HkFixedConstraintData_SetInBodySpaceInternal(inner, translation(v(0, -L / 2, 0)), translation(v(0, L / 2, 0)));
+        }
+        void *d = HkMalleableConstraintData_Create(inner);
+        HkMalleableConstraintData_SetStrength(d, strength);
+        HkWorld_AddConstraint(s.world, HkConstraint_Create(base, box, d, 0));
+        std::printf("strength %g:", strength);
+        const double dt = 1.0 / 60;
+        for (int i = 1; i <= 8 * 60; ++i) {
+            step(s, queue, pool, dt);
+            if (i == 15 || i == 30 || i == 60 || i == 120 || i == 240 || i == 480) {
+                Vector3 p = HkRigidBody_GetPosition(box);
+                std::printf(" %.2fs y %.3f x %.3f", i * dt, -(p.Y + L), p.X);
+            }
+        }
+        std::printf("\n");
+    }
+}
+
 // BENCH_FRICTION sets the friction of both bodies (default 0.5, Havok's default)
 static float bench_friction()
 {
@@ -915,6 +1005,14 @@ int main(int argc, char **argv)
         }
         if (name == "character") {
             character(queue, pool);
+            continue;
+        }
+        if (name == "breakable") {
+            breakable(queue, pool);
+            continue;
+        }
+        if (name == "malleable") {
+            malleable(queue, pool);
             continue;
         }
         if (name == "rotor") {
