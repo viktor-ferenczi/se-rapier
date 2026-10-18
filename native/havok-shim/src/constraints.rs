@@ -1,7 +1,7 @@
 //! Constraint data, motors and constraint instances. Fixed constraints (connectors,
-//! landing gear, pistons), limited hinges with a velocity motor (rotors) and custom
-//! wheels (suspensions) become backend joints; other constraint types are kept as
-//! bookkeeping only.
+//! landing gear, pistons), hinges and limited hinges with their velocity motor, limits
+//! and braking (rotors, hinge blocks, connectors) and custom wheels (suspensions) become
+//! backend joints; other constraint types are kept as bookkeeping only.
 
 use crate::abi::*;
 use crate::backend::{JointDesc, JointKind, Q, V3};
@@ -16,12 +16,35 @@ pub enum DataKind {
     Fixed,
     /// Ragdoll joints: a ball socket (the cone and twist limits aren't simulated yet)
     Ragdoll,
-    Hinge {
-        motor: *mut Motor,
-        motor_enabled: bool,
-    },
+    /// HkLimitedHingeConstraintData (rotors, hinge blocks) and HkHingeConstraintData
+    /// (connectors): free about the frames' X axis
+    Hinge(Hinge),
     Wheel(Wheel),
 }
+
+pub struct Hinge {
+    motor: *mut Motor,
+    motor_enabled: bool,
+    /// Angle limits, in the angle GetCurrentAngle reports. Havok starts with -pi to pi;
+    /// DisableLimits sets them to +-1e14.
+    limits: (f64, f64),
+    /// Braking torque while the motor is off (MaxFrictionTorque, MyMotorStator's braking
+    /// torque)
+    friction: f64,
+}
+
+impl Hinge {
+    fn new(limits: (f64, f64)) -> Self {
+        Hinge {
+            motor: std::ptr::null_mut(),
+            motor_enabled: false,
+            limits,
+            friction: 0.0,
+        }
+    }
+}
+
+const NO_LIMITS: (f64, f64) = (-1e14, 1e14);
 
 /// HkCustomWheelConstraintData. Frame 1 (`Data::f1`) is the wheel's pivot and axle; the
 /// chassis frame comes from these axes and the steering angle.
@@ -85,8 +108,16 @@ pub struct Constraint {
     joint: Option<u64>,
     enabled: bool,
     listeners: Vec<*mut Listener>,
-    /// What SetCurrentAngle added to the joint's own angle
-    angle_offset: f64,
+    /// The angle GetCurrentAngle reports for a hinge or a wheel: the joint's angle,
+    /// counted over whole turns as Havok does (`track`)
+    angle: f64,
+    /// The joint's -pi to pi angle when `angle` was last updated
+    raw: Option<f64>,
+    /// What SetCurrentAngle set: GetCurrentAngle reports it until the next step. Havok's
+    /// limits keep acting on the joint's real angle (MyMotorStator writes its cached
+    /// angle back every frame while its limits change, and Havok's rotor still stops at
+    /// the limit and then reports where it really is).
+    reported: Option<f64>,
 }
 
 pub struct Listener {
@@ -100,6 +131,16 @@ static LIVE: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
 unsafe fn data<'a>(p: *mut c_void) -> Option<&'a mut Data> {
     let d = p as *mut Data;
     (!d.is_null() && (*d).magic == MAGIC).then(|| &mut *d)
+}
+
+unsafe fn hinge<'a>(p: *mut c_void) -> Option<&'a mut Hinge> {
+    match data(p) {
+        Some(Data {
+            kind: DataKind::Hinge(h),
+            ..
+        }) => Some(h),
+        _ => None,
+    }
 }
 
 unsafe fn constraint<'a>(p: *mut c_void) -> &'a mut Constraint {
@@ -133,48 +174,102 @@ fn wrap(a: f64) -> f64 {
     a - t * ((a + t / 2.0) / t).floor()
 }
 
-/// The joint's spin angle (-pi to pi): the wheel frame turned about the chassis frame's X
-fn wheel_angle(c: &Constraint, w: &Wheel, d: &Data) -> f64 {
+/// The joint's -pi to pi angle about its X axis: as in Havok, body A's frame turned
+/// about body B's (a wheel about its chassis)
+fn spin(c: &Constraint, d: &Data) -> Option<f64> {
     let (_, ra) = crate::world::pose(c.a);
     let (_, rb) = crate::world::pose(c.b);
-    let rel = (rb * w.frame_b().1).inverse() * (ra * d.f1.1);
-    wrap(2.0 * rel.x.atan2(rel.w))
+    let fb = match &d.kind {
+        DataKind::Hinge(_) => d.f2,
+        DataKind::Wheel(w) => w.frame_b(),
+        _ => return None,
+    };
+    let rel = (rb * fb.1).inverse() * (ra * d.f1.1);
+    Some(wrap(2.0 * rel.x.atan2(rel.w)))
 }
 
-fn desc(c: &Constraint, d: &Data) -> JointDesc {
-    if let DataKind::Wheel(w) = &d.kind {
-        // Limits a full turn wide or wider don't limit the joint's -pi to pi angle
-        let lock = (w.limits_on && w.limits.1 - w.limits.0 < std::f64::consts::TAU).then(|| {
-            let lo = wrap(w.limits.0 - c.angle_offset);
-            (lo, lo + (w.limits.1 - w.limits.0))
-        });
-        return JointDesc {
-            kind: JointKind::Wheel {
-                travel: w.travel,
-                spring: (w.strength * wheel_stiffness(), w.damping * wheel_damping()),
-                friction: w.friction_on.then_some(w.friction),
-                lock,
+/// Brings `angle` up to date: Havok counts the angle over whole turns. Done after every
+/// step (`track_angles`), so no step turns the joint by half a turn or more unseen.
+fn track(c: &mut Constraint, d: &Data) {
+    if let Some(t) = spin(c, d) {
+        c.angle += c.raw.map_or(t - c.angle, |r| wrap(t - r));
+        c.raw = Some(t);
+    }
+}
+
+/// Updates the angles of all constraints in worlds after a step. Caller holds BIG.
+pub fn track_angles() {
+    for &p in LIVE.lock().unwrap().iter() {
+        let c = unsafe { constraint(p as *mut c_void) };
+        if let (Some(_), Some(d)) = (c.joint, unsafe { data(c.data) }) {
+            track(c, d);
+        }
+        c.reported = None;
+    }
+}
+
+/// Angle limits on Rapier's -pi to pi joint angle: the joint frame turns to the middle
+/// of the range, and the limits are half the range on either side. An angle out of the
+/// range is counted, by whole turns, to within half a turn of its middle, so the joint
+/// goes to the nearest limit; Havok limits the angle counted over all turns and unwinds
+/// them, but MyMotorStator only turns its limits on while the angle is in the range.
+/// None: no limit (a range of a full turn or more). Returns (frame turn, half range).
+fn limit_frame(c: &mut Constraint, d: &Data, (min, max): (f64, f64)) -> Option<(f64, f64)> {
+    if max - min >= std::f64::consts::TAU {
+        return None;
+    }
+    track(c, d);
+    let mid = (min + max) / 2.0;
+    if !(min..=max).contains(&c.angle) {
+        c.angle = mid + wrap(c.angle - mid);
+    }
+    let k = c.angle - c.raw.unwrap_or(0.0);
+    Some((mid - k, ((max - min) / 2.0).max(0.0)))
+}
+
+/// A frame turned about its X axis
+fn turned((p, r): (V3, Q), a: f64) -> (V3, Q) {
+    (p, r * Q::from_rotation_x(a))
+}
+
+fn desc(c: &mut Constraint, d: &Data) -> JointDesc {
+    match &d.kind {
+        DataKind::Wheel(w) => {
+            let lim = w.limits_on.then(|| limit_frame(c, d, w.limits)).flatten();
+            JointDesc {
+                kind: JointKind::Wheel {
+                    travel: w.travel,
+                    spring: (w.strength * wheel_stiffness(), w.damping * wheel_damping()),
+                    friction: w.friction_on.then_some(w.friction),
+                    lock: lim.map(|l| l.1),
+                },
+                f1: d.f1,
+                f2: turned(w.frame_b(), lim.map_or(0.0, |l| l.0)),
+            }
+        }
+        DataKind::Hinge(h) => {
+            let lim = limit_frame(c, d, h.limits);
+            let motor = (h.motor_enabled && !h.motor.is_null())
+                .then(|| unsafe { ((*h.motor).target, (*h.motor).max_force) });
+            JointDesc {
+                kind: JointKind::Hinge {
+                    motor,
+                    friction: (motor.is_none() && h.friction > 0.0).then_some(h.friction),
+                    limit: lim.map(|l| l.1),
+                },
+                f1: d.f1,
+                f2: turned(d.f2, lim.map_or(0.0, |l| l.0)),
+            }
+        }
+        DataKind::Fixed | DataKind::Ragdoll => JointDesc {
+            kind: if matches!(d.kind, DataKind::Fixed) {
+                JointKind::Fixed
+            } else {
+                JointKind::Ball
             },
             f1: d.f1,
-            f2: w.frame_b(),
-        };
-    }
-    let kind = match &d.kind {
-        DataKind::Fixed => JointKind::Fixed,
-        DataKind::Ragdoll => JointKind::Ball,
-        DataKind::Hinge {
-            motor,
-            motor_enabled,
-        } => JointKind::Hinge {
-            motor: (*motor_enabled && !motor.is_null())
-                .then(|| unsafe { ((**motor).target, (**motor).max_force) }),
+            f2: d.f2,
         },
-        DataKind::Wheel(_) => unreachable!(),
-    };
-    JointDesc {
-        kind,
-        f1: d.f1,
-        f2: d.f2,
     }
 }
 
@@ -189,7 +284,8 @@ fn attach(c: &mut Constraint) {
     }
     let (a, b) = unsafe { (body(c.a).backend_id, body(c.b).backend_id) };
     if let (Some(a), Some(b)) = (a, b) {
-        c.joint = unsafe { (*c.world).backend.add_joint(a, b, &desc(c, d)) };
+        let j = desc(c, d);
+        c.joint = unsafe { (*c.world).backend.add_joint(a, b, &j) };
     }
 }
 
@@ -216,7 +312,8 @@ fn refresh(d: *mut c_void) {
         let c = unsafe { constraint(p as *mut c_void) };
         if c.data == d {
             if let (Some(j), Some(dd)) = (c.joint, unsafe { data(d) }) {
-                unsafe { (*c.world).backend.update_joint(j, &desc(c, dd)) };
+                let jd = desc(c, dd);
+                unsafe { (*c.world).backend.update_joint(j, &jd) };
             }
         }
     }
@@ -234,10 +331,7 @@ pub fn system_joint(
     let d = new_data(if ragdoll {
         DataKind::Ragdoll
     } else {
-        DataKind::Hinge {
-            motor: std::ptr::null_mut(),
-            motor_enabled: false,
-        }
+        DataKind::Hinge(Hinge::new(NO_LIMITS))
     });
     if let Some(dd) = unsafe { data(d) } {
         (dd.f1, dd.f2) = (fa, fb);
@@ -282,10 +376,8 @@ pub extern "C" fn HkConstraintData_SetSolvingMethod(_d: *mut c_void, _method: i3
 
 #[no_mangle]
 pub extern "C" fn HkLimitedHingeConstraintData_Create() -> *mut c_void {
-    new_data(DataKind::Hinge {
-        motor: std::ptr::null_mut(),
-        motor_enabled: false,
-    })
+    let pi = std::f64::consts::PI;
+    new_data(DataKind::Hinge(Hinge::new((-pi, pi))))
 }
 
 #[no_mangle]
@@ -313,12 +405,8 @@ pub extern "C" fn HkLimitedHingeConstraintData_SetInBodySpaceInternal(
 pub extern "C" fn HkLimitedHingeConstraintData_SetMotor(d: *mut c_void, m: *mut c_void) {
     defer_in_step!(HkLimitedHingeConstraintData_SetMotor(d, m));
     let _g = lock();
-    if let Some(Data {
-        kind: DataKind::Hinge { motor, .. },
-        ..
-    }) = unsafe { data(d) }
-    {
-        *motor = m as *mut Motor;
+    if let Some(h) = unsafe { hinge(d) } {
+        h.motor = m as *mut Motor;
     }
     refresh(d);
 }
@@ -331,29 +419,16 @@ pub extern "C" fn HkLimitedHingeConstraintData_SetMotorEnabled(
 ) {
     defer_in_step!(HkLimitedHingeConstraintData_SetMotorEnabled(d, _c, enabled));
     let _g = lock();
-    if let Some(Data {
-        kind: DataKind::Hinge { motor_enabled, .. },
-        ..
-    }) = unsafe { data(d) }
-    {
-        *motor_enabled = flag(enabled);
+    if let Some(h) = unsafe { hinge(d) } {
+        h.motor_enabled = flag(enabled);
     }
     refresh(d);
 }
 
 #[no_mangle]
 pub extern "C" fn HkLimitedHingeConstraintData_IsMotorEnabled(d: *mut c_void) -> i32 {
-    match unsafe { data(d) } {
-        Some(Data {
-            kind: DataKind::Hinge { motor_enabled, .. },
-            ..
-        }) => *motor_enabled as i32,
-        _ => 0,
-    }
+    unsafe { hinge(d) }.is_some_and(|h| h.motor_enabled) as i32
 }
-
-#[no_mangle]
-pub extern "C" fn HkLimitedHingeConstraintData_DisableLimits(_d: *mut c_void) {}
 
 #[no_mangle]
 pub extern "C" fn HkVelocityConstraintMotor_Create(target: f32, max_force: f32) -> *mut c_void {
@@ -376,8 +451,9 @@ fn refresh_motor(m: *mut c_void) {
     for &p in LIVE.lock().unwrap().iter() {
         let c = unsafe { constraint(p as *mut c_void) };
         if let (Some(j), Some(dd)) = (c.joint, unsafe { data(c.data) }) {
-            if matches!(dd.kind, DataKind::Hinge { motor, .. } if motor == m as *mut Motor) {
-                unsafe { (*c.world).backend.update_joint(j, &desc(c, dd)) };
+            if matches!(&dd.kind, DataKind::Hinge(h) if h.motor == m as *mut Motor) {
+                let jd = desc(c, dd);
+                unsafe { (*c.world).backend.update_joint(j, &jd) };
             }
         }
     }
@@ -416,7 +492,9 @@ pub extern "C" fn HkConstraint_Create(
         joint: None,
         enabled: true,
         listeners: vec![],
-        angle_offset: 0.0,
+        angle: 0.0,
+        raw: None,
+        reported: None,
     })) as *mut c_void
 }
 
@@ -728,30 +806,182 @@ pub extern "C" fn HkCustomWheelConstraintData_DisableLimits(d: *mut c_void) {
     set_wheel(d, |w| w.limits = (-1e14, 1e14));
 }
 
-/// The wheel's spin angle. Havok counts whole turns; this one is the joint's -pi to pi
-/// angle plus what SetCurrentAngle added. The game reads it only to lock the wheel where
-/// it is (the parking brake) and to restore it after a removal, both relative.
+/// The wheel's spin angle, counted over whole turns (`track`), or what SetCurrentAngle
+/// set until the next step
 #[no_mangle]
 pub extern "C" fn HkCustomWheelConstraintData_GetCurrentAngle(c: *mut c_void) -> f32 {
+    current_angle(c)
+}
+
+fn current_angle(c: *mut c_void) -> f32 {
     let c = unsafe { constraint(c) };
-    let Some(d) = (unsafe { data(c.data) }) else {
-        return 0.0;
-    };
-    match &d.kind {
-        DataKind::Wheel(w) => (wheel_angle(c, w, d) + c.angle_offset) as f32,
-        _ => 0.0,
+    if let Some(d) = unsafe { data(c.data) } {
+        track(c, d);
     }
+    c.reported.unwrap_or(c.angle) as f32
+}
+
+fn set_current_angle(c: *mut c_void, angle: f32) {
+    let _g = lock();
+    unsafe { constraint(c) }.reported = Some(angle as f64);
 }
 
 #[no_mangle]
 pub extern "C" fn HkCustomWheelConstraintData_SetCurrentAngle(c: *mut c_void, angle: f32) {
     defer_in_step!(HkCustomWheelConstraintData_SetCurrentAngle(c, angle));
-    let _g = lock();
-    let cc = unsafe { constraint(c) };
-    if let Some(d) = unsafe { data(cc.data) } {
-        if let DataKind::Wheel(w) = &d.kind {
-            cc.angle_offset = angle as f64 - wheel_angle(cc, w, d);
-        }
+    set_current_angle(c, angle)
+}
+
+// ---- hinges (MyMotorStator, MyShipConnector) ----
+
+#[no_mangle]
+pub extern "C" fn HkHingeConstraintData_Create() -> *mut c_void {
+    new_data(DataKind::Hinge(Hinge::new(NO_LIMITS)))
+}
+
+/// The frames of a hinge about `axis` through `pivot`, both given in each body's space
+fn hinge_frames(d: *mut c_void, pivot_a: V3, pivot_b: V3, axis_a: V3, axis_b: V3) {
+    if let Some(dd) = unsafe { data(d) } {
+        // The same perpendicular in both bodies' space, so the angle starts near 0 when
+        // the bodies' rotations agree
+        let perp = axis_a.any_orthonormal_vector();
+        dd.f1 = frame_v(pivot_a, axis_a, perp);
+        dd.f2 = frame_v(pivot_b, axis_b, perp);
     }
-    refresh(cc.data);
+}
+
+#[no_mangle]
+pub extern "C" fn HkHingeConstraintData_SetInBodySpaceInternal(
+    d: *mut c_void,
+    pivot_a: Vector3,
+    pivot_b: Vector3,
+    axis_a: Vector3,
+    axis_b: Vector3,
+) {
+    defer_in_step!(HkHingeConstraintData_SetInBodySpaceInternal(
+        d, pivot_a, pivot_b, axis_a, axis_b
+    ));
+    let _g = lock();
+    hinge_frames(d, v3(pivot_a), v3(pivot_b), v3(axis_a), v3(axis_b));
+    refresh(d);
+}
+
+/// A world space pivot and axis in the space of two bodies at the given transforms
+fn world_to_bodies(ta: Matrix, tb: Matrix, pivot: Vector3, axis: Vector3) -> [V3; 4] {
+    let ((pa, ra), (pb, rb)) = (decompose(&ta), decompose(&tb));
+    let (p, x) = (v3(pivot), v3(axis));
+    [
+        ra.inverse() * (p - pa),
+        rb.inverse() * (p - pb),
+        ra.inverse() * x,
+        rb.inverse() * x,
+    ]
+}
+
+#[no_mangle]
+pub extern "C" fn HkHingeConstraintData_SetInWorldSpace(
+    d: *mut c_void,
+    ta: Matrix,
+    tb: Matrix,
+    pivot: Vector3,
+    axis: Vector3,
+) {
+    defer_in_step!(HkHingeConstraintData_SetInWorldSpace(
+        d, ta, tb, pivot, axis
+    ));
+    let _g = lock();
+    let [pa, pb, xa, xb] = world_to_bodies(ta, tb, pivot, axis);
+    hinge_frames(d, pa, pb, xa, xb);
+    refresh(d);
+}
+
+#[no_mangle]
+pub extern "C" fn HkLimitedHingeConstraintData_SetInWorldSpace(
+    d: *mut c_void,
+    ta: Matrix,
+    tb: Matrix,
+    pivot: Vector3,
+    axis: Vector3,
+) {
+    defer_in_step!(HkLimitedHingeConstraintData_SetInWorldSpace(
+        d, ta, tb, pivot, axis
+    ));
+    let _g = lock();
+    let [pa, pb, xa, xb] = world_to_bodies(ta, tb, pivot, axis);
+    hinge_frames(d, pa, pb, xa, xb);
+    refresh(d);
+}
+
+/// Changes a hinge's data under the lock and pushes it to the joints using it
+fn set_hinge(d: *mut c_void, f: impl FnOnce(&mut Hinge)) {
+    let _g = lock();
+    if let Some(h) = unsafe { hinge(d) } {
+        f(h);
+    }
+    refresh(d);
+}
+
+#[no_mangle]
+pub extern "C" fn HkLimitedHingeConstraintData_SetMinAngularLimit(d: *mut c_void, v: f32) {
+    defer_in_step!(HkLimitedHingeConstraintData_SetMinAngularLimit(d, v));
+    set_hinge(d, |h| h.limits.0 = v as f64)
+}
+
+#[no_mangle]
+pub extern "C" fn HkLimitedHingeConstraintData_SetMaxAngularLimit(d: *mut c_void, v: f32) {
+    defer_in_step!(HkLimitedHingeConstraintData_SetMaxAngularLimit(d, v));
+    set_hinge(d, |h| h.limits.1 = v as f64)
+}
+
+#[no_mangle]
+pub extern "C" fn HkLimitedHingeConstraintData_DisableLimits(d: *mut c_void) {
+    defer_in_step!(HkLimitedHingeConstraintData_DisableLimits(d));
+    set_hinge(d, |h| h.limits = NO_LIMITS)
+}
+
+#[no_mangle]
+pub extern "C" fn HkLimitedHingeConstraintData_SetMaxFrictionTorque(d: *mut c_void, v: f32) {
+    defer_in_step!(HkLimitedHingeConstraintData_SetMaxFrictionTorque(d, v));
+    // MyMotorStator sets it every frame: refresh only on a change
+    if unsafe { hinge(d) }.is_some_and(|h| h.friction != v as f64) {
+        set_hinge(d, |h| h.friction = v as f64)
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn HkLimitedHingeConstraintData_GetMinAngularLimit(d: *mut c_void) -> f32 {
+    unsafe { hinge(d) }.map_or(0.0, |h| h.limits.0 as f32)
+}
+
+#[no_mangle]
+pub extern "C" fn HkLimitedHingeConstraintData_GetMaxAngularLimit(d: *mut c_void) -> f32 {
+    unsafe { hinge(d) }.map_or(0.0, |h| h.limits.1 as f32)
+}
+
+#[no_mangle]
+pub extern "C" fn HkLimitedHingeConstraintData_GetMaxFrictionTorque(d: *mut c_void) -> f32 {
+    unsafe { hinge(d) }.map_or(0.0, |h| h.friction as f32)
+}
+
+#[no_mangle]
+pub extern "C" fn HkLimitedHingeConstraintData_GetBodyAPos(d: *mut c_void) -> Vector3 {
+    unsafe { data(d) }.map_or(Vector3::default(), |d| crate::shapes::to_v3(d.f1.0))
+}
+
+#[no_mangle]
+pub extern "C" fn HkLimitedHingeConstraintData_GetBodyBPos(d: *mut c_void) -> Vector3 {
+    unsafe { data(d) }.map_or(Vector3::default(), |d| crate::shapes::to_v3(d.f2.0))
+}
+
+/// The rotor's angle, counted over whole turns (`track`), or what SetCurrentAngle set
+/// until the next step
+#[no_mangle]
+pub extern "C" fn HkLimitedHingeConstraintData_GetCurrentAngle(c: *mut c_void) -> f32 {
+    current_angle(c)
+}
+
+#[no_mangle]
+pub extern "C" fn HkLimitedHingeConstraintData_SetCurrentAngle(c: *mut c_void, angle: f32) {
+    defer_in_step!(HkLimitedHingeConstraintData_SetCurrentAngle(c, angle));
+    set_current_angle(c, angle)
 }

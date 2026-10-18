@@ -849,6 +849,7 @@ pub extern "C" fn HkWorld_InitMtStep(w: *mut c_void, _queue: *mut c_void, dt: f3
                 }
             }
         }
+        crate::constraints::track_angles();
         jobs
     };
     jobs.break_off();

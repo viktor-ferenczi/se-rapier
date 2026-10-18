@@ -1155,31 +1155,6 @@ pub extern "C" fn HkGlobal_ReleaseArrayPtr(_ptr: *mut c_void) {
     stub("HkGlobal_ReleaseArrayPtr");
 }
 #[no_mangle]
-pub extern "C" fn HkHingeConstraintData_Create() -> *mut c_void {
-    stub("HkHingeConstraintData_Create");
-    placeholder("HkHingeConstraintData_Create")
-}
-#[no_mangle]
-pub extern "C" fn HkHingeConstraintData_SetInBodySpaceInternal(
-    _instance: *mut c_void,
-    _pivotA: Vector3,
-    _pivotB: Vector3,
-    _axisA: Vector3,
-    _axisB: Vector3,
-) {
-    stub("HkHingeConstraintData_SetInBodySpaceInternal");
-}
-#[no_mangle]
-pub extern "C" fn HkHingeConstraintData_SetInWorldSpace(
-    _instance: *mut c_void,
-    _bodyATransform: Matrix,
-    _bodyBTransform: Matrix,
-    _pivot: Vector3,
-    _axis: Vector3,
-) {
-    stub("HkHingeConstraintData_SetInWorldSpace");
-}
-#[no_mangle]
 pub extern "C" fn HkHingeConstraintData_SetInertiaStabilizationFactor(
     _instance: *mut c_void,
     _value: f32,
@@ -1290,16 +1265,6 @@ pub extern "C" fn HkLimitedForceConstraintMotor_GetMaxForce(_instance: *mut c_vo
     unsafe { std::mem::zeroed() }
 }
 #[no_mangle]
-pub extern "C" fn HkLimitedHingeConstraintData_SetInWorldSpace(
-    _instance: *mut c_void,
-    _bodyATransform: Matrix,
-    _bodyBTransform: Matrix,
-    _pivot: Vector3,
-    _axis: Vector3,
-) {
-    stub("HkLimitedHingeConstraintData_SetInWorldSpace");
-}
-#[no_mangle]
 pub extern "C" fn HkLimitedHingeConstraintData_GetTargetAngle(_instance: *mut c_void) -> f32 {
     stub("HkLimitedHingeConstraintData_GetTargetAngle");
     unsafe { std::mem::zeroed() }
@@ -1307,42 +1272,6 @@ pub extern "C" fn HkLimitedHingeConstraintData_GetTargetAngle(_instance: *mut c_
 #[no_mangle]
 pub extern "C" fn HkLimitedHingeConstraintData_SetTargetAngle(_instance: *mut c_void, _value: f32) {
     stub("HkLimitedHingeConstraintData_SetTargetAngle");
-}
-#[no_mangle]
-pub extern "C" fn HkLimitedHingeConstraintData_GetMaxFrictionTorque(_instance: *mut c_void) -> f32 {
-    stub("HkLimitedHingeConstraintData_GetMaxFrictionTorque");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkLimitedHingeConstraintData_SetMaxFrictionTorque(
-    _instance: *mut c_void,
-    _value: f32,
-) {
-    stub("HkLimitedHingeConstraintData_SetMaxFrictionTorque");
-}
-#[no_mangle]
-pub extern "C" fn HkLimitedHingeConstraintData_GetMinAngularLimit(_instance: *mut c_void) -> f32 {
-    stub("HkLimitedHingeConstraintData_GetMinAngularLimit");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkLimitedHingeConstraintData_SetMinAngularLimit(
-    _instance: *mut c_void,
-    _value: f32,
-) {
-    stub("HkLimitedHingeConstraintData_SetMinAngularLimit");
-}
-#[no_mangle]
-pub extern "C" fn HkLimitedHingeConstraintData_GetMaxAngularLimit(_instance: *mut c_void) -> f32 {
-    stub("HkLimitedHingeConstraintData_GetMaxAngularLimit");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkLimitedHingeConstraintData_SetMaxAngularLimit(
-    _instance: *mut c_void,
-    _value: f32,
-) {
-    stub("HkLimitedHingeConstraintData_SetMaxAngularLimit");
 }
 #[no_mangle]
 pub extern "C" fn HkLimitedHingeConstraintData_SetInertiaStabilizationFactor(
@@ -1358,16 +1287,6 @@ pub extern "C" fn HkLimitedHingeConstraintData_GetInertiaStabilizationFactor(
     _outResult: *mut c_void,
 ) -> i32 {
     stub("HkLimitedHingeConstraintData_GetInertiaStabilizationFactor");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkLimitedHingeConstraintData_GetBodyAPos(_instance: *mut c_void) -> Vector3 {
-    stub("HkLimitedHingeConstraintData_GetBodyAPos");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkLimitedHingeConstraintData_GetBodyBPos(_instance: *mut c_void) -> Vector3 {
-    stub("HkLimitedHingeConstraintData_GetBodyBPos");
     unsafe { std::mem::zeroed() }
 }
 #[no_mangle]
@@ -1395,18 +1314,6 @@ pub extern "C" fn HkLimitedHingeConstraintData_SetPreviousTargetAngle(
     _previousTargetAngle: f32,
 ) {
     stub("HkLimitedHingeConstraintData_SetPreviousTargetAngle");
-}
-#[no_mangle]
-pub extern "C" fn HkLimitedHingeConstraintData_GetCurrentAngle(_constraint: *mut c_void) -> f32 {
-    stub("HkLimitedHingeConstraintData_GetCurrentAngle");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkLimitedHingeConstraintData_SetCurrentAngle(
-    _constraint: *mut c_void,
-    _value: f32,
-) {
-    stub("HkLimitedHingeConstraintData_SetCurrentAngle");
 }
 #[no_mangle]
 pub extern "C" fn HkListShape_GetDisabledChildrenCount(_instance: *mut c_void) -> u16 {

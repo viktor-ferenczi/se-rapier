@@ -144,9 +144,14 @@ pub enum JointKind {
     Fixed,
     /// Ball socket: the frames' origins meet, rotation is free
     Ball,
-    /// Rotor: free about the frames' X axis; velocity motor (rad/s, max torque)
+    /// Hinge: free about the frames' X axis
     Hinge {
+        /// Velocity motor (rad/s, max torque)
         motor: Option<(f64, f64)>,
+        /// Braking torque (a velocity motor to 0)
+        friction: Option<f64>,
+        /// The angle stays within this either side of 0
+        limit: Option<f64>,
     },
     /// Wheel on a suspension (HkCustomWheelConstraintData). Frame 1 is on the wheel with
     /// X its axle, frame 2 on the chassis with X the steered axle and Y the suspension
@@ -158,10 +163,23 @@ pub enum JointKind {
         spring: (f64, f64),
         /// Axle friction torque while the friction is on
         friction: Option<f64>,
-        /// Spin angle limits in the joint's own angle (-pi to pi), the parking brake
-        lock: Option<(f64, f64)>,
+        /// The spin stays within this either side of 0 (the parking brake)
+        lock: Option<f64>,
     },
 }
+
+impl JointKind {
+    /// Havok's hinge and wheel angles are body A's rotation relative to body B, and their
+    /// motors drive that angle: the Rapier joint's first body is B
+    fn b_first(&self) -> bool {
+        matches!(self, JointKind::Hinge { .. } | JointKind::Wheel { .. })
+    }
+}
+
+/// Gain of the velocity motors (rotors, braking, axle friction): Havok's motor holds its
+/// target velocity within its maximum force, where Rapier's factor works like damping (1
+/// left a rotor at 91 % of its speed against the body's angular damping)
+const MOTOR_GAIN: f64 = 1000.0;
 
 /// A joint between two bodies, with its frame in each body's space
 #[derive(Clone, Copy, Debug)]
@@ -584,28 +602,44 @@ impl RapierBackend {
             .motor_position(JointAxis::LinY, 0.0, spring.0, spring.1);
             if let Some(torque) = friction {
                 b = b
-                    .motor_velocity(JointAxis::AngX, 0.0, 1.0)
+                    .motor_velocity(JointAxis::AngX, 0.0, MOTOR_GAIN)
                     .motor_max_force(JointAxis::AngX, torque);
             }
-            if let Some((lo, hi)) = lock {
-                b = b.limits(JointAxis::AngX, [lo, hi]);
+            if let Some(h) = lock {
+                b = b.limits(JointAxis::AngX, [-h, h]);
             }
             return b.build();
         }
-        let (axes, motor) = match j.kind {
-            JointKind::Fixed => (JointAxesMask::LOCKED_FIXED_AXES, None),
-            JointKind::Ball => (JointAxesMask::LOCKED_SPHERICAL_AXES, None),
-            JointKind::Hinge { motor } => (JointAxesMask::LOCKED_REVOLUTE_AXES, motor),
+        let (axes, motor, limit) = match j.kind {
+            JointKind::Fixed => (JointAxesMask::LOCKED_FIXED_AXES, None, None),
+            JointKind::Ball => (JointAxesMask::LOCKED_SPHERICAL_AXES, None, None),
+            JointKind::Hinge {
+                motor,
+                friction,
+                limit,
+            } => (
+                JointAxesMask::LOCKED_REVOLUTE_AXES,
+                motor.or(friction.map(|f| (0.0, f))),
+                limit,
+            ),
             JointKind::Wheel { .. } => unreachable!(),
         };
+        let (f1, f2) = if j.kind.b_first() {
+            (j.f2, j.f1)
+        } else {
+            (j.f1, j.f2)
+        };
         let mut b = GenericJointBuilder::new(axes)
-            .local_frame1(Pose::from_parts(j.f1.0, j.f1.1))
-            .local_frame2(Pose::from_parts(j.f2.0, j.f2.1))
+            .local_frame1(Pose::from_parts(f1.0, f1.1))
+            .local_frame2(Pose::from_parts(f2.0, f2.1))
             .contacts_enabled(false);
         if let Some((velocity, max_torque)) = motor {
             b = b
-                .motor_velocity(JointAxis::AngX, velocity, 1.0)
+                .motor_velocity(JointAxis::AngX, velocity, MOTOR_GAIN)
                 .motor_max_force(JointAxis::AngX, max_torque);
+        }
+        if let Some(h) = limit {
+            b = b.limits(JointAxis::AngX, [-h, h]);
         }
         b.build()
     }
@@ -769,7 +803,11 @@ impl Backend for RapierBackend {
     }
 
     fn set_material(&mut self, id: u64, friction: f64, restitution: f64) {
-        let Some(b) = self.bodies.get(&id).and_then(|e| self.w.bodies.get(e.handle)) else {
+        let Some(b) = self
+            .bodies
+            .get(&id)
+            .and_then(|e| self.w.bodies.get(e.handle))
+        else {
             return;
         };
         for h in b.colliders().to_vec() {
@@ -838,7 +876,7 @@ impl Backend for RapierBackend {
 
     fn add_joint(&mut self, a: u64, b: u64, j: &JointDesc) -> Option<u64> {
         let (mut a, mut b) = (self.bodies.get(&a)?.handle, self.bodies.get(&b)?.handle);
-        if matches!(j.kind, JointKind::Wheel { .. }) {
+        if j.kind.b_first() {
             std::mem::swap(&mut a, &mut b);
         }
         let h = self.w.impulse_joints.insert(a, b, Self::joint(j), true);
