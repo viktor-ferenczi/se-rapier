@@ -941,7 +941,11 @@ pub extern "C" fn HkWorld_InitMtStep(w: *mut c_void, _queue: *mut c_void, dt: f3
         );
         let jobs = wd.contacts.collect(touching);
         // The limit's worth of impulse for the contacts dropped at the break-off limit
+        if wd.contacts.step % 30 == 0 {
+            trace("step", format_args!("{}", wd.contacts.step));
+        }
         for (a, b, imp, at) in wd.contacts.take_caps() {
+            trace("cap", format_args!("{a:p} {b:p} {imp:?}"));
             for (body, imp) in [(a, imp), (b, -imp)] {
                 let body = unsafe { &*body };
                 if let (Some(id), true) = (body.backend_id, body.is_dynamic_or_character()) {
@@ -1453,11 +1457,19 @@ pub extern "C" fn HkRigidBody_ApplyLinearImpulse(e: *mut c_void, imp: Vector3) {
 
 #[no_mangle]
 pub extern "C" fn HkRigidBody_ApplyPointImpulse(e: *mut c_void, imp: Vector3, point: Vector3) {
+    trace(
+        "HkRigidBody_ApplyPointImpulse",
+        format_args!("{e:p} {imp:?} at {point:?}"),
+    );
     impulse(e, v3(imp), Some(v3(point)), false)
 }
 
 #[no_mangle]
 pub extern "C" fn HkRigidBody_ApplyAngularImpulse(e: *mut c_void, imp: Vector3) {
+    trace(
+        "HkRigidBody_ApplyAngularImpulse",
+        format_args!("{e:p} {imp:?}"),
+    );
     impulse(e, v3(imp), None, true)
 }
 
