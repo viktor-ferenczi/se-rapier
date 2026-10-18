@@ -1000,8 +1000,11 @@ public static class Scenarios
     }
 
     // Two large grids, each a block (a connector or a merge block), an armor block behind
-    // it and a battery: a static one and a dynamic one turned to face it, 0.5 m away and
-    // 0.2 m off to the side; connectors side by side, merge blocks one above the other. Logs the gap between the blocks' connection points and the
+    // it and a battery: a static one facing up and a dynamic one above it turned to face
+    // it, coming down on it. Connectors start 0.5 m away and 0.2 m off to the side (the
+    // magnet pulls them in); merge blocks start 5 cm right above, since their pull is too
+    // weak to keep the tall grid from bouncing and tipping off. Logs the gap between the
+    // blocks' connection points, how many grids each block's phantom detects, and the
     // connector's status or whether the merge blocks merged; the connector is told to
     // connect after 4 s.
     private class Couple : Scenario
@@ -1061,6 +1064,19 @@ public static class Scenarios
             return grid;
         }
 
+        /// How many grids the block's phantom holds as detected
+        private static int Detected(MyCubeBlock block)
+        {
+            var field =
+                block is MyShipConnector
+                    ? AccessTools.Field(typeof(MyShipConnector), "m_detectedGrids")
+                    : AccessTools.Field(block.GetType(), "m_gridList");
+            return (field?.GetValue(block) as System.Collections.IEnumerable)
+                    ?.Cast<object>()
+                    .Count()
+                ?? -1;
+        }
+
         /// The block's connection point in world space
         private Vector3D Connection(MyCubeBlock block)
         {
@@ -1086,27 +1102,33 @@ public static class Scenarios
             a = baseGrid.GetFatBlocks().First(x => x.BlockDefinition.Id.SubtypeName == subtype);
             var center = a.PositionComp.WorldAABB.Center;
             axis = Vector3D.Normalize(Connection(a) - center);
-            if (subtype != "Connector")
-            {
-                // Merge blocks face up, the other one coming down on them: their pull at
-                // the start is too weak to hold a grid beside them against gravity
-                var turnUp =
-                    MatrixD.CreateTranslation(-center)
-                    * MatrixD.CreateFromQuaternion(QuaternionD.CreateFromTwoVectors(axis, Up))
-                    * MatrixD.CreateTranslation(center);
-                baseGrid.PositionComp.SetWorldMatrix(baseGrid.WorldMatrix * turnUp);
-                axis = Vector3D.Normalize(Connection(a) - center);
-            }
+            // The block faces up, the other one coming down on it: the pull at the start is
+            // too weak to hold a grid beside it against gravity
+            var turnUp =
+                MatrixD.CreateTranslation(-center)
+                * MatrixD.CreateFromQuaternion(QuaternionD.CreateFromTwoVectors(axis, Up))
+                * MatrixD.CreateTranslation(center);
+            baseGrid.PositionComp.SetWorldMatrix(baseGrid.WorldMatrix * turnUp);
+            axis = Vector3D.Normalize(Connection(a) - center);
             // Turned half a turn about an axis across the connection axis, then moved out
             var across = Vector3D.CalculatePerpendicularVector(axis);
             var turn =
                 MatrixD.CreateTranslation(-center)
                 * MatrixD.CreateFromAxisAngle(across, Math.PI)
                 * MatrixD.CreateTranslation(
-                    center + axis * (2.5 + 0.5) + Vector3D.Cross(axis, across) * 0.2
+                    center
+                        + axis * (2.5 + 0.5)
+                        + Vector3D.Cross(axis, across) * (subtype == "Connector" ? 0.2 : 0)
                 );
             var other = Build(baseGrid.WorldMatrix * turn, false);
             b = other.GetFatBlocks().First(x => x.BlockDefinition.Id.SubtypeName == subtype);
+            if (subtype != "Connector")
+            {
+                var gap = Vector3D.Dot(Connection(b) - Connection(a), axis);
+                other.PositionComp.SetPosition(
+                    other.PositionComp.GetPosition() + axis * (0.05 - gap)
+                );
+            }
         }
 
         protected override void Step(double t)
@@ -1134,9 +1156,9 @@ public static class Scenarios
             var state =
                 connector != null
                     ? connector.Status.ToString()
-                    : $"merged {((SpaceEngineers.Game.ModAPI.IMyShipMergeBlock)a).IsConnected}";
+                    : $"merged {((SpaceEngineers.Game.ModAPI.IMyShipMergeBlock)a).IsConnected} {((SpaceEngineers.Game.ModAPI.IMyShipMergeBlock)a).State}";
             Plugin.Log(
-                $"{Name} t {t:F2}: gap {Vector3D.Dot(gap, axis):F3} across {Vector3D.Reject(gap, axis).Length():F3} speed {b.CubeGrid.Physics?.LinearVelocity.Length() ?? -1:F3} {state} grids {Grids.Count(g => !g.Closed)}"
+                $"{Name} t {t:F2}: gap {Vector3D.Dot(gap, axis):F3} across {Vector3D.Reject(gap, axis).Length():F3} speed {b.CubeGrid.Physics?.LinearVelocity.Length() ?? -1:F3} {state} detected {Detected(a)}/{Detected(b)} grids {Grids.Count(g => !g.Closed)}"
             );
         }
     }
