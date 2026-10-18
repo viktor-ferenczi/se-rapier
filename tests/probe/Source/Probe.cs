@@ -274,6 +274,81 @@ public static class Corrections
     }
 }
 
+// The server's snapshots of an interpolated grid as a client receives them (step 8): how
+// many arrived, the last one's server time and speed, and the client time the grid is
+// shown at (MyAnimatedSnapshotSync shows the history 64 ms behind it).
+[HarmonyPatch(typeof(Sandbox.Game.Replication.History.MyAnimatedSnapshotSync))]
+public static class SnapshotTrace
+{
+    public static long EntityId;
+    public static int Reads,
+        AllReads;
+    public static double ServerMs,
+        ServerSpeed,
+        ClientMs;
+    private static readonly System.Reflection.FieldInfo EntityField = AccessTools.Field(
+        typeof(Sandbox.Game.Replication.History.MyAnimatedSnapshotSync),
+        "m_entity"
+    );
+
+    private static bool Traced(object sync) =>
+        EntityId != 0 && ((MyEntity)EntityField.GetValue(sync)).EntityId == EntityId;
+
+    [HarmonyPatch(nameof(Sandbox.Game.Replication.History.MyAnimatedSnapshotSync.Read))]
+    [HarmonyPostfix]
+    public static void Read(
+        Sandbox.Game.Replication.History.MyAnimatedSnapshotSync __instance,
+        ref Sandbox.Game.Replication.History.MySnapshot item,
+        VRage.Library.Utils.MyTimeSpan timeStamp
+    )
+    {
+        AllReads++;
+        if (!Traced(__instance))
+            return;
+        Reads++;
+        ServerMs = timeStamp.Milliseconds;
+        ServerSpeed = item.LinearVelocity.Length();
+    }
+
+    [HarmonyPatch(nameof(Sandbox.Game.Replication.History.MyAnimatedSnapshotSync.Update))]
+    [HarmonyPostfix]
+    public static void Update(
+        Sandbox.Game.Replication.History.MyAnimatedSnapshotSync __instance,
+        VRage.Library.Utils.MyTimeSpan clientTimestamp
+    )
+    {
+        if (Traced(__instance))
+            ClientMs = clientTimestamp.Milliseconds;
+    }
+}
+
+// RAPIER_PROBE_WAKE_STACKS=<n>: logs the stack of the first n Activate calls on a sleeping
+// grid body a minute or more into the session, to find what keeps waking grids that Havok
+// leaves asleep (step 8)
+[HarmonyPatch(typeof(Havok.HkEntity), nameof(Havok.HkEntity.Activate))]
+public static class WakeStacks
+{
+    private static int left = int.TryParse(
+        Environment.GetEnvironmentVariable("RAPIER_PROBE_WAKE_STACKS"),
+        out var n
+    )
+        ? n
+        : 0;
+
+    public static void Prefix(Havok.HkEntity __instance)
+    {
+        if (left <= 0 || __instance is not Havok.HkRigidBody rb || rb.IsActive)
+            return;
+        // Not the wakes while the world loads
+        if (MySession.Static == null || MySession.Static.ElapsedPlayTime.TotalSeconds < 60)
+            return;
+        if (rb.UserObject is not Sandbox.Engine.Physics.MyPhysicsBody { Entity: MyCubeGrid g })
+            return;
+        left--;
+        Plugin.Log($"wake {g.DisplayName}:\n{Environment.StackTrace}");
+    }
+}
+
 // The player's input handler calls MoveAndRotate every frame with no input, which would
 // cancel a scenario's movement, so a scenario's movement replaces the input.
 [HarmonyPatch(typeof(MyCharacter), nameof(MyCharacter.MoveAndRotate))]
@@ -946,8 +1021,24 @@ public static class Scenarios
             );
         }
 
+        private readonly Dictionary<long, Vector3D> firstPos = new();
+
+        /// An awake grid: its speeds, how far it moved since it was first logged and its
+        /// locked landing gears
+        private string Awake(MyCubeGrid g)
+        {
+            var pos = g.PositionComp.GetPosition();
+            if (!firstPos.TryGetValue(g.EntityId, out var first))
+                firstPos[g.EntityId] = first = pos;
+            var gears = g.GetFatBlocks()
+                .OfType<Sandbox.Game.Entities.Interfaces.IMyLandingGear>()
+                .Count(l => l.LockMode == SpaceEngineers.Game.ModAPI.Ingame.LandingGearMode.Locked);
+            return $"{g.DisplayName} v {g.Physics.LinearVelocity.Length():F3} w {g.Physics.AngularVelocity.Length():F4} moved {(pos - first).Length():F3} gears {gears}";
+        }
+
         private bool logged;
-        private double nextSpin;
+        private double nextSpin,
+            nextActive;
 
         protected override void Step(double t)
         {
@@ -956,6 +1047,21 @@ public static class Scenarios
             // and its own request is refused 15 m away from the seat
             if (seat)
             {
+                // Grids Havok puts to sleep but the shim keeps awake: a client extrapolates a
+                // parked, awake grid between its snapshots and blends out of that late when
+                // it starts to move
+                if (t >= nextActive && t < 12)
+                {
+                    nextActive = t + 2;
+                    var active = MyEntities
+                        .GetEntities()
+                        .OfType<MyCubeGrid>()
+                        .Where(g => g.Physics != null && !g.IsStatic && g.Physics.IsActive)
+                        .ToList();
+                    Plugin.Log(
+                        $"{Name} t {t:F0}: {active.Count} awake grids ({string.Join(", ", active.Select(Awake).Take(12))})"
+                    );
+                }
                 if (seated || t < 10)
                     return;
                 seated = true;
@@ -1777,6 +1883,7 @@ public static class Scenarios
         private MyShipController controller;
         private double seatedAt = -1,
             nextLog,
+            nextTrace,
             nextRequest = 1;
 
         protected override double Duration => 60;
@@ -1806,8 +1913,11 @@ public static class Scenarios
                         var character = MySession.Static.LocalCharacter;
                         var grids = MyEntities.GetEntities().OfType<MyCubeGrid>().ToList();
                         Plugin.Log(
-                            $"{Name} t {t:F0}: {grids.Count} grids ({string.Join(", ", grids.Select(g => g.DisplayName).Distinct().Take(6))}), seat {(seat == null ? "none" : seat.CanUse(VRage.Game.Entity.UseObject.UseActionEnum.Manipulate, character).ToString())}"
+                            $"{Name} t {t:F0}: {grids.Count} grids ({string.Join(", ", grids.Select(g => g.DisplayName).Distinct().Take(6))}), seat {(seat == null ? "none" : seat.CanUse(VRage.Game.Entity.UseObject.UseActionEnum.Manipulate, character).ToString())}, snapshots {SnapshotTrace.Reads} of {SnapshotTrace.AllReads} since the last"
                         );
+                        SnapshotTrace.Reads = SnapshotTrace.AllReads = 0;
+                        if (seat != null)
+                            SnapshotTrace.EntityId = seat.CubeGrid.EntityId;
                         if (seat != null && character != null)
                             seat.RequestUse(
                                 VRage.Game.Entity.UseObject.UseActionEnum.Manipulate,
@@ -1818,6 +1928,7 @@ public static class Scenarios
                 }
                 seatedAt = t;
                 Corrections.Clear();
+                SnapshotTrace.EntityId = controller.CubeGrid.EntityId;
                 Plugin.Log($"{Name} t {t:F2}: seated in {controller.CubeGrid.DisplayName}");
             }
             var d = t - seatedAt;
@@ -1827,6 +1938,15 @@ public static class Scenarios
                 : Vector3.Zero;
             ShipMovePatch.Forced = move;
             controller.MoveAndRotate(move, Vector2.Zero, 0);
+            // The first 3 s in detail: when the server's snapshots of the start arrive
+            if (d < 3 && d >= nextTrace)
+            {
+                nextTrace = d + 0.1;
+                Plugin.Log(
+                    $"{Name} trace {d:F2}: speed {controller.CubeGrid.Physics?.LinearVelocity.Length():F2} snapshots {SnapshotTrace.Reads} of {SnapshotTrace.AllReads} server {SnapshotTrace.ServerMs:F0} ms speed {SnapshotTrace.ServerSpeed:F2} client {SnapshotTrace.ClientMs:F0} ms ({SnapshotTrace.ClientMs - SnapshotTrace.ServerMs:F0})"
+                );
+                SnapshotTrace.Reads = SnapshotTrace.AllReads = 0;
+            }
             if (d >= nextLog)
             {
                 nextLog = d + 1;
@@ -1843,7 +1963,11 @@ public static class Scenarios
                 ? "never seated"
                 : $"speed {controller.CubeGrid.Physics?.LinearVelocity.Length():F2} {Corrections.Report(controller.CubeGrid)}";
 
-        public override void Cleanup() => ShipMovePatch.Forced = null;
+        public override void Cleanup()
+        {
+            ShipMovePatch.Forced = null;
+            SnapshotTrace.EntityId = 0;
+        }
     }
 
     // A client of the multiplayer rig watching the grids the server's scenarios move:
