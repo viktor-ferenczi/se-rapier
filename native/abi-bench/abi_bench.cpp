@@ -9,6 +9,8 @@
 //                       child bookkeeping, the blocking shape request; prints a log
 //   voxel_drop_small    3x3x3 small grid dropped 5 m onto flat voxel ground
 //   voxel_drop_large    3x2x3 large grid dropped 5 m onto flat voxel ground
+//   voxel_inside_small/large/deep  a grid spawned with its center 0.3 m (deep: 7 m) under
+//                       flat voxel ground
 //   voxel_slope15/30    small grid released on a 15 or 30 degree voxel slope
 //   voxel_slide         large grid pushed at 10 m/s over bumpy voxel ground
 //   flat_slide_small/large  3x1x3 grid resting on flat voxel ground pushed to 10 m/s
@@ -571,6 +573,16 @@ static void build(const std::string &name, Scene &s)
     if (name == "voxel_drop_small") {
         s.add_voxels(origin, flat);
         s.grid(v(0.25, 5.75, 0.25), 3, 3, 3, S, 3 * 3 * 3 * 25);
+    } else if (name == "voxel_inside_small" || name == "voxel_inside_large" || name == "voxel_inside_deep") {
+        // a grid spawned with its center 0.3 m (deep: 7 m) under flat voxel ground: does it
+        // come out (center above ground) or fall through? (penetration recovery)
+        s.add_voxels(origin, flat);
+        bool large = name == "voxel_inside_large";
+        double depth = name == "voxel_inside_deep" ? 7 : 0.3;
+        if (large)
+            s.grid(v(1.25, -depth, 1.25), 2, 2, 2, L, 2 * 2 * 2 * 500);
+        else
+            s.grid(v(0.25, -depth, 0.25), 3, 3, 3, S, 3 * 3 * 3 * 25);
     } else if (name == "gravity_action") {
         // free fall under a per-body gravity action, as the game applies planet gravity
         void *g = s.grid(v(0, 100, 0), 3, 3, 3, S, 3 * 3 * 3 * 25);

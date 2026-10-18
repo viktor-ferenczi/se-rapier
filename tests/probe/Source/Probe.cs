@@ -323,6 +323,7 @@ public static class Scenarios
             "grid_slide" => new GridSlide(),
             "char_ramp" => new CharRamp(),
             "wake" => new Wake(),
+            _ when name.StartsWith("in_") => new Inside(name),
             _ when name.StartsWith("ramp") => new Ramp(double.Parse(name.Substring(4))),
             _ => null,
         };
@@ -344,6 +345,204 @@ public static class Scenarios
         {
             var half = ny * (size == MyCubeSize.Large ? 2.5 : 0.5) / 2;
             Grid(size, nx, ny, nz, Surface + Up * (half + drop + 1));
+        }
+    }
+
+    // in_<kind>_<part|full>_<planet|rock>: an entity spawned partly (its center a little
+    // under the surface, a character's feet 1 m under it) or fully (7 m under it) inside
+    // voxels: kind small (3x3x3 small grid), large (2x2x2 large grid), item (floating
+    // stone) or char (the local character). On the asteroid the spot is a flat, solid
+    // part of its top. Partly inside must come out; fully inside is lost. Logs the start,
+    // lowest and end height of the entity's center, and when its center got out.
+    private class Inside : Scenario
+    {
+        private readonly string kind;
+        private readonly bool full,
+            rock;
+        private MyVoxelMap asteroid;
+        private Vector3D surface;
+        private MyEntity item;
+        private bool placed;
+        private double startHeight = double.NaN,
+            minHeight = double.MaxValue,
+            outAt = double.NaN;
+        protected override double Duration => 12;
+
+        public Inside(string name)
+        {
+            var parts = name.Split('_');
+            (kind, full, rock) = (parts[1], parts[2] == "full", parts[3] == "rock");
+        }
+
+        protected override MyEntity Tracked =>
+            kind switch
+            {
+                "char" => MySession.Static.LocalCharacter,
+                "item" => item,
+                _ => Grids.Count > 0 ? Grids[0] : null,
+            };
+
+        protected override Vector3D Pos(MyEntity e) => e?.PositionComp.WorldAABB.Center ?? surface;
+
+        protected override double Height(MyEntity g) => Vector3D.Dot(Pos(g) - surface, Up);
+
+        private bool InAsteroid(Vector3D p)
+        {
+            var m = MatrixD.Identity;
+            var box = new BoundingBoxD(p - 0.01, p + 0.01);
+            return asteroid.IsAnyAabbCornerInside(ref m, box);
+        }
+
+        /// The asteroid's topmost surface on a vertical line: scanned down from above (a
+        /// bisection could stop at a cave ceiling), then refined by bisection
+        private double TopOf(Vector3D center)
+        {
+            double hi = 100;
+            while (hi > -100 && !InAsteroid(center + Up * (hi - 1)))
+                hi -= 1;
+            double lo = hi - 1;
+            for (var i = 0; i < 20; i++)
+            {
+                var mid = (lo + hi) / 2;
+                if (InAsteroid(center + Up * mid))
+                    lo = mid;
+                else
+                    hi = mid;
+            }
+            return lo;
+        }
+
+        /// A spot on the asteroid's top that is flat within 0.5 m over 4 m and solid
+        /// down to 10 m, the one nearest to the line through its center
+        private Vector3D RockSurface(Vector3D center)
+        {
+            var side = Vector3D.Cross(Up, Tangent);
+            var m = MatrixD.Identity;
+            for (var r = 0; r <= 32; r += 4)
+            for (var i = -r; i <= r; i += 4)
+            for (var j = -r; j <= r; j += 4)
+            {
+                if (Math.Max(Math.Abs(i), Math.Abs(j)) != r)
+                    continue;
+                var line = center + Tangent * i + side * j;
+                var h = TopOf(line);
+                if (h < 0)
+                    continue;
+                var flat = true;
+                foreach (var d in new[] { Tangent, -Tangent, side, -side })
+                    flat &= Math.Abs(TopOf(line + d * 2) - h) < 0.5;
+                var deep = line + Up * (h - 7);
+                var box = new BoundingBoxD(deep - 3, deep + 3);
+                if (flat && asteroid.AreAllAabbCornersInside(ref m, box))
+                    return line + Up * h;
+            }
+            Plugin.Log($"{Name}: no flat solid spot on the asteroid, using its top");
+            return center + Up * TopOf(center);
+        }
+
+        /// The tracked entity's center is inside voxel content
+        private bool InVoxel(MyEntity e)
+        {
+            MyVoxelBase voxel = rock ? asteroid : Planet;
+            var p = Pos(e);
+            var box = new BoundingBoxD(p - 0.01, p + 0.01);
+            var m = MatrixD.Identity;
+            return voxel.IsAnyAabbCornerInside(ref m, box);
+        }
+
+        /// How deep the entity's center (a character's feet) goes under the surface
+        private double Depth =>
+            full ? 7
+            : kind == "char" ? 1
+            : 0.3;
+
+        protected override void Setup()
+        {
+            surface = Surface;
+            if (rock)
+            {
+                var storage = MyStorageBase.LoadFromFile(
+                    MyWorldGenerator.GetVoxelPrefabPath("Asteroid128-001")
+                );
+                var center = Surface + Up * 300;
+                asteroid = MyWorldGenerator.AddVoxelMap(
+                    "RapierProbeInside",
+                    storage,
+                    center - (Vector3D)(storage.Size * 0.5f)
+                );
+                surface = RockSurface(center);
+                Plugin.Log(
+                    $"{Name}: asteroid spot {Vector3D.Dot(surface - center, Up):F2} m above its center, {Vector3D.Reject(surface - center, Up).Length():F1} m to the side"
+                );
+            }
+            var at = surface - Up * Depth;
+            switch (kind)
+            {
+                case "small":
+                    Grid(MyCubeSize.Small, 3, 3, 3, at);
+                    break;
+                case "large":
+                    Grid(MyCubeSize.Large, 2, 2, 2, at);
+                    break;
+                case "item":
+                    // 2 t of stone is a pile of about 1 m; the game removes an item fully
+                    // inside voxels, so a partly inside one has its center 0.3 m down
+                    var stone = new MyObjectBuilder_Ore { SubtypeName = "Stone" };
+                    MyFloatingObjects.Spawn(
+                        new MyPhysicalInventoryItem(2000, stone),
+                        at,
+                        Tangent,
+                        Up,
+                        null,
+                        e => item = e
+                    );
+                    break;
+                case "char":
+                    if (MySession.Static.ControlledEntity is MyShipController seat)
+                        seat.Use();
+                    break;
+            }
+        }
+
+        protected override void Step(double t)
+        {
+            if (kind == "char" && !placed && t > 0.3 && !MySession.Static.LocalCharacter.IsSitting)
+            {
+                placed = true;
+                var at = surface - Up * Depth;
+                var c = MySession.Static.LocalCharacter;
+                c.JetpackComp?.TurnOnJetpack(false);
+                ((VRage.ModAPI.IMyEntity)c).SetWorldMatrix(MatrixD.CreateWorld(at, Tangent, Up));
+                // A character lost in an earlier scenario is still falling
+                if (c.Physics != null)
+                    c.Physics.LinearVelocity = Vector3.Zero;
+                ResetStart(at);
+                return;
+            }
+            var e = Tracked;
+            if (e == null || e.MarkedForClose || (kind == "char" && !placed))
+                return;
+            var h = Height(e);
+            if (double.IsNaN(startHeight))
+                startHeight = h;
+            minHeight = Math.Min(minHeight, h);
+            if (double.IsNaN(outAt) && !InVoxel(e))
+                outAt = t;
+        }
+
+        public override string Summary() =>
+            (
+                Tracked == null || Tracked.MarkedForClose || Tracked.Closed
+                    ? "removed"
+                    : $"height {Height(Tracked):F3} speed {Tracked.Physics?.LinearVelocity.Length() ?? -1:F3} inside {InVoxel(Tracked)}"
+            )
+            + $" start {startHeight:F3} lowest {minHeight:F3} out at {(double.IsNaN(outAt) ? "never" : $"{outAt:F2} s")}";
+
+        public override void Cleanup()
+        {
+            base.Cleanup();
+            item?.Close();
+            asteroid?.Close();
         }
     }
 

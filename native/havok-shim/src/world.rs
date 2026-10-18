@@ -90,6 +90,9 @@ const MT_KEYFRAMED: u8 = 4;
 const MT_FIXED: u8 = 5;
 pub const MT_CHARACTER: u8 = 7;
 
+/// Steps between the checks for bodies lost inside voxel terrain
+const LOST_CHECK_STEPS: u64 = 30;
+
 // HkCollidableQualityType
 const QUALITY_MOVING: i32 = 4;
 const QUALITY_BULLET: i32 = 6;
@@ -129,6 +132,8 @@ pub struct Body {
     name: Option<std::ffi::CString>,
     /// HkRigidBody.EnableDeactivation: may it sleep
     can_sleep: bool,
+    /// Logged as lost inside voxel terrain
+    lost: bool,
     /// Activation listeners (HkActivationListener)
     activation: Vec<*mut c_void>,
     /// Character construction info (HkCharacterRigidBodyCinfo)
@@ -179,6 +184,7 @@ impl Body {
             breakable: None,
             name: None,
             can_sleep: true,
+            lost: false,
             activation: vec![],
             char_max_slope: std::f32::consts::FRAC_PI_3,
             char_up: V3::Y,
@@ -429,6 +435,36 @@ impl World {
             }
         }
         out
+    }
+
+    /// A body whose center is inside voxel terrain and moves deeper has nothing left to
+    /// push it out; the game's cleanup removes it. Logged once per body.
+    fn log_lost(&mut self) {
+        for &p in &self.bodies {
+            let b = unsafe { &mut *p };
+            let (Some(id), false) = (b.backend_id, b.lost) else {
+                continue;
+            };
+            if !b.is_dynamic_or_character() {
+                continue;
+            }
+            let g = if b.gravity.is_null() {
+                V3::ZERO
+            } else {
+                unsafe { (*b.gravity).gravity }
+            };
+            let inward = if g.length() > 0.1 { g } else { b.lin_vel };
+            if inward.length() < 0.1 || b.lin_vel.dot(inward) <= 0.0 {
+                continue;
+            }
+            if let Some(v) = self.backend.inside_voxel(id, -inward.normalize()) {
+                b.lost = true;
+                eprintln!(
+                    "[havok-shim] warning: body {p:p} (mass {:.0}) is inside voxel body {:#x} and falls inward; the game's cleanup will remove it",
+                    b.mass, v
+                );
+            }
+        }
     }
 
     /// Updates the colliders of every voxel body whose grid changed.
@@ -744,6 +780,9 @@ pub extern "C" fn HkWorld_InitMtStep(w: *mut c_void, _queue: *mut c_void, dt: f3
             }
         }
         wd.contacts.step += 1;
+        if wd.contacts.step % LOST_CHECK_STEPS == 0 {
+            wd.log_lost();
+        }
         IN_STEP.with(|s| s.set(true));
         {
             let World {

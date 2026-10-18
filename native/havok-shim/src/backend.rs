@@ -186,6 +186,10 @@ pub trait Backend: Send {
     /// Sweeps a body's shape by `dir * dist` against the rest of the world: the body it
     /// hits first (its `user` value), the hit point and the normal there, and how far
     fn sweep(&self, id: u64, dir: V3, dist: f64) -> Option<(u64, V3, V3, f64)>;
+    /// Whether the body's center is inside voxel terrain: the first voxel triangle a ray
+    /// from it along `out` (away from the planet) hits is seen from behind. Returns the
+    /// voxel body's `user` value.
+    fn inside_voxel(&self, id: u64, out: V3) -> Option<u64>;
     /// World AABB of a body's colliders
     fn aabb(&self, id: u64) -> Option<(V3, V3)>;
     /// A collider added to a body after creation, with the body's material and layers
@@ -272,6 +276,31 @@ fn seam_normal(
         return (None, on_face);
     }
     (last.filter(|f| n.dot(*f) > SEAM_COS), None)
+}
+
+/// The outward normal of a voxel triangle, in world space (the cell meshes wind
+/// outward, see `inflate`)
+fn triangle_normal(c: &Collider, tri: u32) -> Option<V3> {
+    let mesh = c.shape().as_trimesh()?;
+    if tri as usize >= mesh.num_triangles() {
+        return None;
+    }
+    Some(c.position().rotation * mesh.triangle(tri).normal()?)
+}
+
+/// Voxel triangles are two-sided for contacts (bodies on thin terrain features need
+/// both), but they must push a body out of the terrain, never into it: a body pushed
+/// below the surface, by a tree for example, would otherwise fall through. A contact
+/// whose normal would push the body to the back of the triangle gets the triangle's
+/// outward normal instead.
+fn outward_normal(c1: &Collider, c2: &Collider, m: &ContactManifold, n: V3) -> Option<V3> {
+    // The normal points from collider 1 to collider 2 and pushes 1 against it
+    let out = if let Some(t) = triangle_normal(c2, m.subshape2) {
+        -t
+    } else {
+        triangle_normal(c1, m.subshape1)?
+    };
+    (n.dot(out) < 0.0).then_some(out)
 }
 
 /// A normal this close to a box axis is a face contact
@@ -373,6 +402,9 @@ impl PhysicsHooks for Hooks<'_> {
         }
         if let Some(f) = face {
             self.faces.borrow_mut().insert(pair, f);
+        }
+        if let Some(n) = outward_normal(c1, c2, m.manifold, *m.normal) {
+            *m.normal = n;
         }
         let normal = -*m.normal;
         let manifold = m.manifold;
@@ -877,6 +909,26 @@ impl Backend for RapierBackend {
             .cast_shape(c.position(), dir, c.shape(), options, filter)?;
         let user = self.colliders.get(&h)?.user;
         Some((user, hit.witness1, hit.normal1, hit.time_of_impact))
+    }
+
+    fn inside_voxel(&self, id: u64, out: V3) -> Option<u64> {
+        let e = self.bodies.get(&id)?;
+        let b = self.w.bodies.get(e.handle)?;
+        let only_voxels = |_: ColliderHandle, c: &Collider| c.shape().as_trimesh().is_some();
+        let filter = QueryFilter::default()
+            .exclude_rigid_body(e.handle)
+            .predicate(&only_voxels);
+        let ray = Ray::new(b.center_of_mass(), out);
+        let (h, hit) = self
+            .w
+            .cast_ray_and_get_normal(&ray, 10_000.0, false, filter)?;
+        let c = self.w.colliders.get(h)?;
+        let tri = match hit.feature {
+            FeatureId::Face(f) => f % c.shape().as_trimesh()?.num_triangles() as u32,
+            _ => return None,
+        };
+        let n = triangle_normal(c, tri)?;
+        (n.dot(out) > 0.0).then(|| self.colliders.get(&h).map(|i| i.user))?
     }
 
     fn aabb(&self, id: u64) -> Option<(V3, V3)> {
