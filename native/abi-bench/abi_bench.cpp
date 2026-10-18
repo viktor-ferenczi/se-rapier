@@ -20,6 +20,8 @@
 //   character           the astronaut's HkCharacterRigidBody (MyCharacterProxy's settings)
 //                       on a floor, driven like MyCharacter.UpdateMovement: stand, walk,
 //                       jump, strafe, walk off the edge; prints state and motion per step
+//   rotor               a rotor top on a limited hinge with a velocity motor: turns,
+//                       limits, braking torque; prints the angle the game reads
 //   wheels              a chassis on four custom wheel constraints: settle, drive, coast,
 //                       brake, steer; prints the chassis motion and the suspension
 // Voxel ground is an HkUniformGridShape of 8 m cells (MyVoxelPhysicsBody's arguments) whose
@@ -707,6 +709,62 @@ static void wheels(void *queue, void *pool)
     }
 }
 
+// ---- rotor (scene rotor)
+
+// A 1x1x1 large grid rotor top on a limited hinge about Y (MyMotorStator's constraint)
+// to a fixed base, its velocity motor at 1 rad/s and 1e6 max torque: free turns, then
+// limits of -1 and 2 rad, back at -1 rad/s, limits off and a 3 rad/s spin braked by the
+// friction torque (MyMotorStator's braking torque) with the motor off. Prints the angle
+// the game reads (GetCurrentAngle) and the top's spin.
+static void rotor(void *queue, void *pool)
+{
+    Scene s;
+    WorldCInfo ci = game_world_cinfo(v(0, 0, 0));
+    s.world = HkWorld_CreateCInfo(&ci, nullptr);
+    HkWorld_MarkForWrite(s.world);
+    HkWorld_RegisterWithJobQueue(s.world, queue);
+    void *base = s.grid(v(0, 0, 0), 1, 1, 1, L, 0, true);
+    void *top = s.grid(v(0, L, 0), 1, 1, 1, L, 500);
+    HkRigidBody_SetEnableDeactivation(top, false);
+    void *d = HkLimitedHingeConstraintData_Create();
+    std::printf("# limits after Create: %.3g %.3g\n", HkLimitedHingeConstraintData_GetMinAngularLimit(d),
+                HkLimitedHingeConstraintData_GetMaxAngularLimit(d));
+    // pivots in body space: the top's bottom face center and the base's top face center
+    HkLimitedHingeConstraintData_SetInBodySpaceInternal(d, v(0, L / 2, 0), v(0, -L / 2, 0), v(0, 1, 0), v(0, 1, 0), v(1, 0, 0), v(1, 0, 0));
+    void *motor = HkVelocityConstraintMotor_Create(1, 1e6f);
+    HkLimitedHingeConstraintData_SetMotor(d, motor);
+    void *c = HkConstraint_Create(base, top, d, 0);
+    HkWorld_AddConstraint(s.world, c);
+    HkLimitedHingeConstraintData_SetMotorEnabled(d, c, true);
+    HkLimitedHingeConstraintData_DisableLimits(d);
+    std::printf("# limits after DisableLimits: %.3g %.3g\n", HkLimitedHingeConstraintData_GetMinAngularLimit(d),
+                HkLimitedHingeConstraintData_GetMaxAngularLimit(d));
+    const double dt = 1.0 / 60;
+    std::printf("t\tphase\tangle\tspin\n");
+    for (int i = 0; i < 40 * 60; ++i) {
+        double t = i * dt;
+        const char *phase = t < 10 ? "free" : t < 20 ? "limits" : t < 26 ? "back" : t < 30 ? "spin" : "brake";
+        if (i == 10 * 60) {
+            HkLimitedHingeConstraintData_SetMinAngularLimit(d, -1);
+            HkLimitedHingeConstraintData_SetMaxAngularLimit(d, 2);
+        }
+        if (i == 20 * 60)
+            HkVelocityConstraintMotor_SetVelocityTarget(motor, -1);
+        if (i == 26 * 60) {
+            HkLimitedHingeConstraintData_DisableLimits(d);
+            HkVelocityConstraintMotor_SetVelocityTarget(motor, 3);
+        }
+        if (i == 30 * 60) {
+            HkLimitedHingeConstraintData_SetMotorEnabled(d, c, false);
+            HkLimitedHingeConstraintData_SetMaxFrictionTorque(d, 500);
+        }
+        step(s, queue, pool, dt);
+        if (i % 30 == 29)
+            std::printf("%.2f\t%s\t%.3f\t%.3f\n", t + dt, phase, HkLimitedHingeConstraintData_GetCurrentAngle(c),
+                        HkRigidBody_GetAngularVelocity(top).Y);
+    }
+}
+
 // BENCH_FRICTION sets the friction of both bodies (default 0.5, Havok's default)
 static float bench_friction()
 {
@@ -857,6 +915,10 @@ int main(int argc, char **argv)
         }
         if (name == "character") {
             character(queue, pool);
+            continue;
+        }
+        if (name == "rotor") {
+            rotor(queue, pool);
             continue;
         }
         if (name == "wheels") {
