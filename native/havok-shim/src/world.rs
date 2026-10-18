@@ -136,6 +136,10 @@ pub struct Body {
     lost: bool,
     /// A wheel (HkWheelResponseModifierUtil_Create): see `Material::wheel`
     pub wheel: bool,
+    /// HkMassChangerUtil: the layers whose bodies this one can't move in contacts
+    pub immovable_layers: u32,
+    /// HkEntity properties (key, value)
+    properties: Vec<(i32, f32)>,
     /// Activation listeners (HkActivationListener)
     activation: Vec<*mut c_void>,
     /// Character construction info (HkCharacterRigidBodyCinfo)
@@ -188,9 +192,21 @@ impl Body {
             can_sleep: true,
             lost: false,
             wheel: false,
+            immovable_layers: 0,
+            properties: vec![],
             activation: vec![],
             char_max_slope: std::f32::consts::FRAC_PI_3,
             char_up: V3::Y,
+        }
+    }
+
+    /// The layers this body can't move: a mass changer acts only on a body that has
+    /// property 255, as MyFloatingObject and MyCharacter set before they create one
+    pub fn immovable(&self) -> u32 {
+        if self.properties.iter().any(|p| p.0 == MASS_CHANGER_PROPERTY) {
+            self.immovable_layers
+        } else {
+            0
         }
     }
 
@@ -1673,6 +1689,63 @@ pub extern "C" fn HkWheelResponseModifierUtil_Create(
     let _g = lock();
     unsafe { body(rb).wheel = true };
     Box::into_raw(Box::new(rb)) as *mut c_void
+}
+
+/// The property Havok's mass changer util needs on its body (ABI bench masschanger)
+const MASS_CHANGER_PROPERTY: i32 = 255;
+
+#[no_mangle]
+pub extern "C" fn HkEntity_SetProperty(e: *mut c_void, key: i32, v: f32) {
+    let _g = lock();
+    let b = unsafe { body(e) };
+    b.properties.retain(|p| p.0 != key);
+    b.properties.push((key, v));
+}
+
+#[no_mangle]
+pub extern "C" fn HkEntity_HasProperty(e: *mut c_void, key: i32) -> i32 {
+    let _g = lock();
+    unsafe { body(e).properties.iter().any(|p| p.0 == key) as i32 }
+}
+
+#[no_mangle]
+pub extern "C" fn HkEntity_RemoveProperty(e: *mut c_void, key: i32) {
+    let _g = lock();
+    unsafe { body(e).properties.retain(|p| p.0 != key) };
+}
+
+/// HkMassChangerUtil scales the inverse masses in a body's contacts with bodies on the
+/// masked layers. The game only zeroes the other body's (MyCharacter, MyFloatingObject,
+/// inventory bags, debris), so that the body can't push them: a character walking into
+/// a ship doesn't move it. The shim makes the other body dominate those contacts
+/// (`Material::dominance`); other scales are ignored. The handle holds the body.
+#[no_mangle]
+pub extern "C" fn HkMassChangerUtil_Create(
+    rb: *mut c_void,
+    other_layers: i32,
+    _scale: f32,
+    other_scale: f32,
+) -> *mut c_void {
+    let _g = lock();
+    if other_scale == 0.0 {
+        unsafe { body(rb).immovable_layers = other_layers as u32 };
+    }
+    Box::into_raw(Box::new(rb)) as *mut c_void
+}
+
+#[no_mangle]
+pub extern "C" fn HkMassChangerUtil_IsValid(util: *mut c_void) -> i32 {
+    !util.is_null() as i32
+}
+
+#[no_mangle]
+pub extern "C" fn HkMassChangerUtil_Remove(util: *mut c_void) {
+    if util.is_null() {
+        return;
+    }
+    let _g = lock();
+    let rb = unsafe { *Box::from_raw(util as *mut *mut c_void) };
+    unsafe { body(rb).immovable_layers = 0 };
 }
 
 #[no_mangle]

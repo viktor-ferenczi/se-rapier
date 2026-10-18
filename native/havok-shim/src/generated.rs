@@ -935,19 +935,6 @@ pub extern "C" fn HkRigidBody_GetMotionType(_instance: *mut c_void) -> i32 {
     unsafe { std::mem::zeroed() }
 }
 #[no_mangle]
-pub extern "C" fn HkEntity_SetProperty(_instance: *mut c_void, _key: i32, _v: f32) {
-    stub("HkEntity_SetProperty");
-}
-#[no_mangle]
-pub extern "C" fn HkEntity_HasProperty(_instance: *mut c_void, _key: i32) -> i32 {
-    stub("HkEntity_HasProperty");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkEntity_RemoveProperty(_instance: *mut c_void, _key: i32) {
-    stub("HkEntity_RemoveProperty");
-}
-#[no_mangle]
 pub extern "C" fn HkRigidBody_SetRotation(_instance: *mut c_void, _value: Quaternion) {
     stub("HkRigidBody_SetRotation");
 }
@@ -1268,25 +1255,6 @@ pub extern "C" fn HkListShape_EnableShape(_instance: *mut c_void, _shapeKey: u32
 pub extern "C" fn HkListShape_IsChildEnabled(_instance: *mut c_void, _shapeKey: u32) -> i32 {
     stub("HkListShape_IsChildEnabled");
     unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkMassChangerUtil_Create(
-    _body: *mut c_void,
-    _otherBodyLayerMask: i32,
-    _invMassScale: f32,
-    _invMassScaleOtherBody: f32,
-) -> *mut c_void {
-    stub("HkMassChangerUtil_Create");
-    placeholder("HkMassChangerUtil_Create")
-}
-#[no_mangle]
-pub extern "C" fn HkMassChangerUtil_IsValid(_listener: *mut c_void) -> i32 {
-    stub("HkMassChangerUtil_IsValid");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
-pub extern "C" fn HkMassChangerUtil_Remove(_listener: *mut c_void) {
-    stub("HkMassChangerUtil_Remove");
 }
 #[no_mangle]
 pub extern "C" fn HkMemorySnapshot_Diff(

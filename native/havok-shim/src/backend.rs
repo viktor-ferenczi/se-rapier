@@ -120,6 +120,8 @@ pub struct Material {
     /// A wheel touches: its friction stays as the game set it (MyWheel), without the
     /// grid and sliding factors
     pub wheel: bool,
+    /// Positive: B can't move A; negative: A can't move B (Havok's mass changer)
+    pub dominance: i16,
 }
 
 /// Called during the step for every contact manifold, before the solver.
@@ -622,6 +624,7 @@ impl PhysicsHooks for Hooks<'_> {
             restitution: (c1.restitution() * c2.restitution()).max(0.0).sqrt(),
             enabled: true,
             wheel: false,
+            dominance: 0,
         };
         let v = |rb: Option<RigidBodyHandle>, p: V3| {
             rb.and_then(|h| ctx.bodies.get(h))
@@ -694,6 +697,9 @@ impl PhysicsHooks for Hooks<'_> {
             mat.friction * grid_friction()
         };
         *m.restitution = mat.restitution;
+        if mat.dominance != 0 {
+            *m.relative_dominance = mat.dominance;
+        }
         if !mat.enabled {
             m.solver_contacts.clear();
         }

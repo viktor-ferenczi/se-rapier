@@ -379,6 +379,8 @@ impl ContactHook for Hook<'_> {
     fn manifold(&self, m: &ManifoldView, mat: &mut Material) {
         let (a, b) = (m.a as *mut Body, m.b as *mut Body);
         let (ba, bb) = unsafe { (&*a, &*b) };
+        let pushes = |x: &Body, y: &Body| x.immovable() >> (y.filter_info & 0x1f) & 1 == 0;
+        mat.dominance = pushes(ba, bb) as i16 - pushes(bb, ba) as i16;
         if !tracked(ba) && !tracked(bb) {
             return;
         }
@@ -546,6 +548,7 @@ impl Contacts {
                 restitution: 0.0,
                 enabled: true,
                 wheel: false,
+                dominance: 0,
             };
             self.drop_ended(key(a, b));
             let pair = self.pairs.entry(key(a, b)).or_insert_with(|| {

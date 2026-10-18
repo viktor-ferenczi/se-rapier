@@ -235,6 +235,9 @@ bool HkWorld_CastShapeReturnPoint(void *, Vector3, void *, Matrix, int32_t, floa
 bool HkWorld_CastShapeReturnContactData(void *, Vector3, void *, Matrix, uint32_t, float, Vector3 *, Vector3 *, float *);
 bool HkWorld_CastShapeReturnContactBodyData(void *, Vector3, void *, Matrix, uint32_t, float, void *);
 bool HkWorld_CastShapeReturnContactBodyDatas(void *, Vector3, void *, Matrix, uint32_t, float, void *);
+// mass changer (scene masschanger)
+void *HkMassChangerUtil_Create(void *, int32_t, float, float);
+void HkEntity_SetProperty(void *, int32_t, float);
 }
 
 struct IntermediateBuffer { // HkManagedIntermediateBuffer.Native

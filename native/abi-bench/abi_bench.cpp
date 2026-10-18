@@ -27,6 +27,9 @@
 //                       limits, braking torque; prints the angle the game reads
 //   wheels              a chassis on four custom wheel constraints: settle, drive, coast,
 //                       brake, steer; prints the chassis motion and the suspension
+//   masschanger         a box with HkMassChangerUtil (MyCharacter's: the other body's inverse
+//                       mass zeroed for layer 16) runs into a box on layer 16, and into one
+//                       on layer 15; prints their velocities after
 //   queries             penetrations (shape, box, shape against shape) and shape casts
 //                       against a box on a floor; prints what each reports
 //   detector            a connector's detector: a 1 kg dynamic body with only a phantom
@@ -848,6 +851,47 @@ static void phantom(void *queue, void *pool)
     }
 }
 
+// ---- mass changer (scene masschanger)
+
+// No gravity. Box A (small block, 20 kg) on the character layer 18 with MyCharacter's mass
+// changer (layer 16's inverse mass scaled to 0 in its contacts) moves at 2 m/s into box B
+// (20 kg) on layer 16; box C does the same into box D on layer 15. MASS_CHANGER_OFF=1: no
+// mass changer.
+static void masschanger(void *queue, void *pool)
+{
+    Scene s;
+    WorldCInfo ci = game_world_cinfo(v(0, 0, 0));
+    s.world = HkWorld_CreateCInfo(&ci, nullptr);
+    HkWorld_MarkForWrite(s.world);
+    HkWorld_RegisterWithJobQueue(s.world, queue);
+    HkGroupFilter_Create(s.world);
+    // the bodies with the changer fire contact point callbacks (MyCharacter's, like
+    // MyFloatingObject's, have a delay of 0)
+    void *a = s.grid(v(-2, 0, 0), 1, 1, 1, S, 20, false, 0);
+    void *b = s.grid(v(0, 0, 0), 1, 1, 1, S, 20);
+    void *c = s.grid(v(-2, 0, 5), 1, 1, 1, S, 20, false, 0);
+    void *d = s.grid(v(0, 0, 5), 1, 1, 1, S, 20);
+    g_names = {{a, "A"}, {b, "B"}, {c, "C"}, {d, "D"}};
+    for (auto [x, layer] : {std::pair{a, 18}, std::pair{b, 16}, std::pair{c, 18}, std::pair{d, 15}}) {
+        HkWorld_RemoveEntity(s.world, x);
+        HkRigidBody_SetLayer(x, layer);
+        HkWorld_AddEntity(s.world, x);
+    }
+    // MyFloatingObject and the dead MyCharacter set property 255 first
+    if (std::getenv("PROPERTY_255"))
+        for (void *x : {a, c})
+            HkEntity_SetProperty(x, 255, 0);
+    if (!std::getenv("MASS_CHANGER_OFF"))
+        for (void *x : {a, c})
+            HkMassChangerUtil_Create(x, 1 << 16, 1, 0);
+    HkRigidBody_SetLinearVelocity(a, v(2, 0, 0));
+    HkRigidBody_SetLinearVelocity(c, v(2, 0, 0));
+    for (int i = 0; i < 120; ++i)
+        step(s, queue, pool, 1.0 / 60);
+    for (void *x : {a, b, c, d})
+        std::printf("%s\tvx %.3f\tx %.3f\n", bname(x), HkRigidBody_GetLinearVelocity(x).X, HkRigidBody_GetCenterOfMassWorld(x).X);
+}
+
 // ---- queries (scene queries)
 
 static const char *key_str(uint32_t k)
@@ -1278,6 +1322,10 @@ int main(int argc, char **argv)
         }
         if (name == "rotor") {
             rotor(queue, pool);
+            continue;
+        }
+        if (name == "masschanger") {
+            masschanger(queue, pool);
             continue;
         }
         if (name == "queries") {
