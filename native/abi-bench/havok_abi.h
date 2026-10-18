@@ -218,7 +218,48 @@ void HkCustomWheelConstraintData_SetAngleLimits(void *, float, float);
 bool HkCustomWheelConstraintData_GetLimitsEnabled(void *);
 float HkCustomWheelConstraintData_GetAngleLimitsMin(void *);
 float HkCustomWheelConstraintData_GetAngleLimitsMax(void *);
+// phantoms (scene phantom)
+void *HkBvShape_Create(void *, void *);
+void *HkPhantomCallbackShape_Create(void *, void *, void *);
+void *HkGroupFilter_Create(void *);
+bool HkRigidBody_GetIsActive(void *);
+// queries (scene queries)
+void *HkWorld_CreateBodyPairCollection();
+void HkWorld_GetPenetrationsShape(void *, void *, void *, Vector3, Quaternion, int32_t, void *);
+void HkWorld_GetPenetrationsBox(void *, void *, Vector3, Vector3, Quaternion, int32_t, void *);
+void HkWorld_GetPenetrationsShapeShape(void *, void *, void *, Vector3, Quaternion, void *, Vector3, Quaternion, void *);
+bool HkWorld_IsPenetratingShapeShape(void *, void *, Vector3, Quaternion, void *, Vector3, Quaternion);
+bool HkWorld_IsPenetratingShapeShapeTransform(void *, void *, Matrix, void *, Matrix);
+bool HkWorld_CastShape(void *, Vector3, void *, Matrix, int32_t, float, float *);
+bool HkWorld_CastShapeReturnPoint(void *, Vector3, void *, Matrix, int32_t, float, Vector3 *);
+bool HkWorld_CastShapeReturnContactData(void *, Vector3, void *, Matrix, uint32_t, float, Vector3 *, Vector3 *, float *);
+bool HkWorld_CastShapeReturnContactBodyData(void *, Vector3, void *, Matrix, uint32_t, float, void *);
+bool HkWorld_CastShapeReturnContactBodyDatas(void *, Vector3, void *, Matrix, uint32_t, float, void *);
 }
+
+struct IntermediateBuffer { // HkManagedIntermediateBuffer.Native
+    void *Buffer;
+    int32_t Capacity, Size;
+    uint8_t Unmanaged;
+};
+
+#pragma pack(push, 1)
+struct HitInfo { // HkWorld.HitInfo, Pack=1
+    void *Body;
+    uint32_t Keys[8];
+    int32_t KeyCount;
+    Vector3 Position, Normal;
+    float Fraction;
+};
+struct BodyCollision { // HkWorld.BodyCollision, Pack=1
+    void *Body;
+    uint32_t ShapeKey;
+};
+#pragma pack(pop)
+struct ShapeCollision { // HkShapeCollision
+    uint32_t Keys[8];
+    uint32_t KeyCount;
+};
 
 #pragma pack(push, 1)
 struct WorldCInfo { // HkWorld.CInfo, Pack=1

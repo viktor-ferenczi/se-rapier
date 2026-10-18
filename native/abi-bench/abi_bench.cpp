@@ -27,6 +27,15 @@
 //                       limits, braking torque; prints the angle the game reads
 //   wheels              a chassis on four custom wheel constraints: settle, drive, coast,
 //                       brake, steer; prints the chassis motion and the suspension
+//   queries             penetrations (shape, box, shape against shape) and shape casts
+//                       against a box on a floor; prints what each reports
+//   detector            a connector's detector: a 1 kg dynamic body with only a phantom
+//                       bounding volume, on a fixed constraint 1.32 m off an 8 t grid resting
+//                       on a floor (MyShipConnector); prints the grid's drift
+//   phantom             a fixed phantom (bounding volume sphere around a phantom callback
+//                       shape) two grids fall through, one filtered out by its system group;
+//                       the phantom moved onto a sleeping box and removed; prints the enters
+//                       and leaves
 // Voxel ground is an HkUniformGridShape of 8 m cells (MyVoxelPhysicsBody's arguments) whose
 // cells are BvCompressedMesh tiles of a height field, delivered lazily through the blocking
 // shape request handler, as the game does when its prefetch hasn't caught up.
@@ -768,6 +777,258 @@ static void rotor(void *queue, void *pool)
     }
 }
 
+// ---- phantom (scene phantom)
+
+static double g_time;
+
+static void phantom_event(const char *what, void *shape, void *body)
+{
+    std::printf("%.3f\t%s\t%s\t%s\n", g_time, what, bname(body), bname(shape));
+}
+static void phantom_enter(void *shape, void *body) { phantom_event("enter", shape, body); }
+static void phantom_leave(void *shape, void *body) { phantom_event("leave", shape, body); }
+
+// A fixed body on layer 24 whose shape is a 2 m bounding volume sphere around a phantom
+// callback shape (MyShipConnector's detector), in system group 7 (sub system 1, not
+// colliding with sub system 1). A grid A of two small blocks stacked falls through it from
+// 4 m; box B beside it is in system group 7 with sub system 1, so the group filter keeps it
+// out. Box C rests on the floor 4 m off and falls asleep; at 6 s the phantom is moved onto
+// it, at 7 s back up and down again at 7.5 s, at 8 s C is woken (pushed up at 1 m/s), at
+// 8.5 s the phantom is removed from the world. The world has the game's group filter.
+static void phantom(void *queue, void *pool)
+{
+    Scene s;
+    WorldCInfo ci = game_world_cinfo(G);
+    s.world = HkWorld_CreateCInfo(&ci, nullptr);
+    HkWorld_MarkForWrite(s.world);
+    HkWorld_RegisterWithJobQueue(s.world, queue);
+    HkGroupFilter_Create(s.world);
+    void *floor = s.grid(v(0, -6 - L / 2, 0), 12, 1, 12, L, 0, true);
+    void *a = s.grid(v(-0.6, 4, 0), 1, 2, 1, S, 20);
+    void *b = s.grid(v(0.6, 4, 0), 1, 1, 1, S, 20);
+    void *c = s.grid(v(4, -6 + S / 2 + 0.01, 4), 1, 1, 1, S, 20);
+    // the filter of a body in the world needs a refresh, so B goes out and back in
+    HkWorld_RemoveEntity(s.world, b);
+    HkRigidBody_SetCollisionFilterInfo(b, HkGroupFilter_CalcFilterInfo(GRID_LAYER, 7, 1, 0));
+    HkWorld_AddEntity(s.world, b);
+    for (void *x : {a, b, c})
+        HkRigidBody_SetEnableDeactivation(x, true);
+    g_names = {{floor, "floor"}, {a, "A"}, {b, "B"}, {c, "C"}};
+    void *cb = HkPhantomCallbackShape_Create(reinterpret_cast<void *>(&phantom_enter), reinterpret_cast<void *>(&phantom_leave), nullptr);
+    g_names[cb] = "phantom";
+    void *bv = HkBvShape_Create(HkSphereShape_Create(2), cb);
+    void *pci = HkRigidBodyCinfo_Create();
+    HkRigidBodyCinfo_SetShape(pci, bv);
+    HkRigidBodyCinfo_SetMotionType(pci, 5);  // Fixed
+    HkRigidBodyCinfo_SetQualityType(pci, 0); // Fixed
+    void *ph = HkRigidBody_CreateWithCustomVelocity(pci);
+    HkRigidBodyCinfo_Release(pci);
+    HkRigidBody_SetCollisionFilterInfo(ph, HkGroupFilter_CalcFilterInfo(24, 7, 1, 1));
+    HkWorld_AddEntity(s.world, ph);
+    std::printf("t\tevent\tbody\tphantom\n");
+    const double dt = 1.0 / 60;
+    for (int i = 0; i < 9 * 60; ++i) {
+        g_time = i * dt;
+        if (i == 6 * 60 || i == 450)
+            HkRigidBody_SetWorldMatrix(ph, translation(v(4, -6, 4)));
+        if (i == 7 * 60)
+            HkRigidBody_SetWorldMatrix(ph, translation(v(0, 0, 0)));
+        if (i == 8 * 60)
+            HkRigidBody_SetLinearVelocity(c, v(0, 1, 0));
+        if (i == 510) {
+            std::printf("%.3f\tremove\t-\n", g_time);
+            HkWorld_RemoveEntity(s.world, ph);
+        }
+        step(s, queue, pool, dt);
+        if (i % 60 == 59) {
+            Vector3 pa = HkRigidBody_GetCenterOfMassWorld(a), pc = HkRigidBody_GetCenterOfMassWorld(c);
+            std::printf("# %.0f s: A at %.2f %.2f %.2f%s, C at %.2f %.2f %.2f%s\n", g_time + dt, pa.X, pa.Y, pa.Z,
+                        HkRigidBody_GetIsActive(a) ? "" : " asleep", pc.X, pc.Y, pc.Z, HkRigidBody_GetIsActive(c) ? "" : " asleep");
+        }
+    }
+}
+
+// ---- queries (scene queries)
+
+static const char *key_str(uint32_t k)
+{
+    static char b[4][16];
+    static int i;
+    i = (i + 1) % 4;
+    if (k == 0xFFFFFFFFu)
+        return "-";
+    std::snprintf(b[i], sizeof b[i], "%u", k);
+    return b[i];
+}
+
+static void print_hit(const char *what, const HitInfo &h)
+{
+    std::printf("%s\t%s key %s (%d keys) at %.3f %.3f %.3f normal %.3f %.3f %.3f fraction %.4f\n", what, bname(h.Body), key_str(h.Keys[0]), h.KeyCount,
+                h.Position.X, h.Position.Y, h.Position.Z, h.Normal.X, h.Normal.Y, h.Normal.Z, h.Fraction);
+}
+
+// A 1 m static floor of 4x1x4 large blocks (top at y 0), a large block box resting on it
+// at the origin and a 3x1x1 small block bar beside it at x 4; the world's queries as the
+// game makes them (MyPhysics), on the real world and on shapes alone.
+static void queries(void *queue, void *pool)
+{
+    Scene s;
+    WorldCInfo ci = game_world_cinfo(G);
+    s.world = HkWorld_CreateCInfo(&ci, nullptr);
+    HkWorld_MarkForWrite(s.world);
+    HkWorld_RegisterWithJobQueue(s.world, queue);
+    HkGroupFilter_Create(s.world);
+    void *pairs = HkWorld_CreateBodyPairCollection();
+    void *floor = s.grid(v(0, -L / 2, 0), 4, 1, 4, L, 0, true);
+    void *box = s.grid(v(0, L / 2, 0), 1, 1, 1, L, 1000);
+    void *bar = s.grid(v(4, S / 2, 0), 3, 1, 1, S, 30);
+    g_names = {{floor, "floor"}, {box, "box"}, {bar, "bar"}};
+    for (int i = 0; i < 30; ++i)
+        step(s, queue, pool, 1.0 / 60);
+    std::vector<uint8_t> mem(1 << 16);
+    IntermediateBuffer buf{};
+    auto reset = [&] { buf = {mem.data(), int32_t(mem.size()), 0, 0}; };
+    Quaternion id{0, 0, 0, 1};
+    auto penetrations = [&](const char *what) {
+        auto *c = reinterpret_cast<BodyCollision *>(buf.Buffer);
+        std::printf("%s\t", what);
+        for (int i = 0; i < buf.Size / int(sizeof(BodyCollision)); ++i)
+            std::printf(" %s:%s", bname(c[i].Body), key_str(c[i].ShapeKey));
+        std::printf("\n");
+    };
+    // penetrations: the box's top corner region, a sphere over the floor and the bar's middle
+    reset();
+    HkWorld_GetPenetrationsBox(s.world, pairs, v(0.5, 0.5, 0.5), v(1, 2.5, 1), id, GRID_LAYER, &buf);
+    penetrations("box at the box's top corner");
+    reset();
+    HkWorld_GetPenetrationsShape(s.world, pairs, HkSphereShape_Create(3), v(-3, 0, -3), id, GRID_LAYER, &buf);
+    penetrations("sphere r3 over the floor");
+    reset();
+    HkWorld_GetPenetrationsShape(s.world, pairs, HkSphereShape_Create(0.2f), v(4, 0.5, 0), id, GRID_LAYER, &buf);
+    penetrations("sphere r0.2 on the bar's middle");
+    for (double gap : {0.0, 0.02, 0.04, 0.06, 0.09, 0.11}) {
+        reset();
+        HkWorld_GetPenetrationsBox(s.world, pairs, v(0.5, 0.5, 0.5), v(0, L + 0.5 + gap, 0), id, GRID_LAYER, &buf);
+        char what[64];
+        std::snprintf(what, sizeof what, "box %.2f m over the box", gap);
+        penetrations(what);
+    }
+    // shape against shape: an explosion sphere against the floor's shape
+    reset();
+    HkWorld_GetPenetrationsShapeShape(s.world, pairs, HkSphereShape_Create(3), v(-3, 0, -3), id, HkRigidBody_GetShape(floor),
+                                      HkRigidBody_GetCenterOfMassWorld(floor), id, &buf);
+    {
+        auto *c = reinterpret_cast<ShapeCollision *>(buf.Buffer);
+        std::printf("sphere r3 against the floor's shape\t");
+        for (int i = 0; i < buf.Size / int(sizeof(ShapeCollision)); ++i)
+            std::printf(" %s(%u)", key_str(c[i].Keys[0]), c[i].KeyCount);
+        std::printf("\n");
+    }
+    for (double gap : {0.02, 0.06, 0.09, 0.11}) {
+        reset();
+        HkWorld_GetPenetrationsShapeShape(s.world, pairs, HkSphereShape_Create(1), v(1.25, 1 + gap, 1.25), id, HkRigidBody_GetShape(floor),
+                                          HkRigidBody_GetCenterOfMassWorld(floor), id, &buf);
+        std::printf("sphere r1 %.2f m over the floor's shape\t%d hits\n", gap, buf.Size / int(sizeof(ShapeCollision)));
+    }
+    void *unit = HkBoxShape_CreateWithConvexRadius(v(0.5, 0.5, 0.5), 0);
+    for (double d : {0.9, 1.0, 1.02, 1.05, 1.08, 1.099, 1.1})
+        std::printf("unit boxes %.2f apart penetrate\t%d\n", d,
+                    HkWorld_IsPenetratingShapeShape(s.world, unit, v(0, 0, 0), id, unit, v(d, 0, 0), id));
+    std::printf("unit box against sphere r1 at 1.45 (transforms)\t%d\n",
+                HkWorld_IsPenetratingShapeShapeTransform(s.world, unit, translation(v(0, 0, 0)), HkSphereShape_Create(1), translation(v(1.45, 0, 0))));
+    // shape casts: a 0.5 m sphere down onto the box from 10 m, and along the floor into the bar
+    void *ball = HkSphereShape_Create(0.5f);
+    uint32_t info = HkGroupFilter_CalcFilterInfo(GRID_LAYER, 0, 0, 0);
+    float f = -1;
+    bool hit = HkWorld_CastShape(s.world, v(0, -10, 0), ball, translation(v(0, 10, 0)), GRID_LAYER, 0, &f);
+    std::printf("cast down onto the box\t%d fraction %.4f\n", hit, f);
+    Vector3 p{};
+    hit = HkWorld_CastShapeReturnPoint(s.world, v(0, -10, 0), ball, translation(v(0, 10, 0)), GRID_LAYER, 0, &p);
+    std::printf("cast down, point\t%d at %.3f %.3f %.3f\n", hit, p.X, p.Y, p.Z);
+    Vector3 n{};
+    hit = HkWorld_CastShapeReturnContactData(s.world, v(0, -10, 0), ball, translation(v(0, 10, 0)), info, 0, &p, &n, &f);
+    std::printf("cast down, contact data\t%d at %.3f %.3f %.3f normal %.3f %.3f %.3f distance %.4f\n", hit, p.X, p.Y, p.Z, n.X, n.Y, n.Z, f);
+    HitInfo h{};
+    hit = HkWorld_CastShapeReturnContactBodyData(s.world, v(-10, 0.5, 0), ball, translation(v(10, 0.6, 0)), info, 0, &h);
+    std::printf("cast -x at 0.6 m: %d\n", hit);
+    print_hit("  first", h);
+    reset();
+    hit = HkWorld_CastShapeReturnContactBodyDatas(s.world, v(-10, 0.6, 0), ball, translation(v(10, 0.6, 0)), info, 0, &buf);
+    std::printf("cast -x at 0.6 m, all: %d\n", hit);
+    for (int i = 0; i < buf.Size / int(sizeof(HitInfo)); ++i)
+        print_hit("  hit", reinterpret_cast<HitInfo *>(buf.Buffer)[i]);
+    reset();
+    hit = HkWorld_CastShapeReturnContactBodyDatas(s.world, v(4, -3, 0.2), ball, translation(v(4, 3, 0.2)), info, 0, &buf);
+    std::printf("cast down onto the bar's middle, all: %d\n", hit);
+    for (int i = 0; i < buf.Size / int(sizeof(HitInfo)); ++i)
+        print_hit("  hit", reinterpret_cast<HitInfo *>(buf.Buffer)[i]);
+    for (double to : {3.0, 2.0}) {
+        reset();
+        hit = HkWorld_CastShapeReturnContactBodyDatas(s.world, v(0, to, 0), ball, translation(v(0, 2.7, 0)), info, 0, &buf);
+        std::printf("cast starting 0.3 m inside the box's top to y %.0f, all: %d\n", to, hit);
+        for (int i = 0; i < buf.Size / int(sizeof(HitInfo)); ++i)
+            print_hit("  hit", reinterpret_cast<HitInfo *>(buf.Buffer)[i]);
+    }
+    for (double y : {3.05, 3.02}) {
+        f = -1;
+        hit = HkWorld_CastShape(s.world, v(0, y + 1, 0), ball, translation(v(0, y, 0)), GRID_LAYER, 0, &f);
+        std::printf("cast up from %.2f m over the box\t%d fraction %.4f\n", y - 3, hit, f);
+    }
+}
+
+// ---- connector detector (scene detector)
+
+// MyShipConnector's detector and ejector bodies: dynamic, no mass properties (Havok's
+// default of 1 kg), a phantom bounding volume for a shape, held by fixed constraints to
+// the grid. An 8 t large grid of 2x1x1 blocks rests on a fixed floor with two of them at
+// its front; the grid should not move.
+static void detector(void *queue, void *pool)
+{
+    Scene s;
+    WorldCInfo ci = game_world_cinfo(G);
+    s.world = HkWorld_CreateCInfo(&ci, nullptr);
+    HkWorld_MarkForWrite(s.world);
+    HkWorld_RegisterWithJobQueue(s.world, queue);
+    HkGroupFilter_Create(s.world);
+    g_names[s.grid(v(0, -L / 2, 0), 4, 1, 4, L, 0, true)] = "floor";
+    void *grid = s.grid(v(0, L / 2 + 0.01, 0), 2, 1, 1, L, 8000);
+    g_names[grid] = "grid";
+    HkRigidBody_SetEnableDeactivation(grid, true);
+    Vector3 front = v(L, L / 2, 0); // the grid's +x face, from its center
+    for (int k = 0; k < 2; ++k) {
+        void *cb = HkPhantomCallbackShape_Create(reinterpret_cast<void *>(&phantom_enter), reinterpret_cast<void *>(&phantom_leave), nullptr);
+        g_names[cb] = k ? "sphere's phantom" : "box's phantom";
+        void *bv = HkBvShape_Create(k ? HkSphereShape_Create(1.3f) : HkBoxShape_CreateWithConvexRadius(v(0.5, 0.5, 0.5), 0), cb);
+        void *bci = HkRigidBodyCinfo_Create();
+        HkRigidBodyCinfo_SetShape(bci, bv);
+        HkRigidBodyCinfo_SetMotionType(bci, 1);  // Dynamic
+        HkRigidBodyCinfo_SetQualityType(bci, 4); // Moving
+        HkRigidBodyCinfo_SetPosition(bci, v(front.X + 1.32, front.Y, front.Z));
+        void *body = HkRigidBody_CreateWithCustomVelocity(bci);
+        HkRigidBodyCinfo_Release(bci);
+        HkRigidBody_SetLayer(body, 24 + 2 * k);
+        g_names[body] = k ? "sphere" : "box";
+        HkWorld_AddEntity(s.world, body);
+        void *d = HkFixedConstraintData_Create();
+        // the grid's frame at its front face; the detector's 1.32 m behind its center
+        Vector3 off = s.center[grid];
+        HkFixedConstraintData_SetInBodySpaceInternal(d, translation(v(front.X + off.X, front.Y + off.Y - L / 2, front.Z + off.Z)),
+                                                     translation(v(-1.32, 0, 0)));
+        HkWorld_AddConstraint(s.world, HkConstraint_Create(grid, body, d, 0));
+    }
+    std::printf("t\tx\ty\tz\tspeed\tspin\n");
+    const double dt = 1.0 / 60;
+    for (int i = 0; i < 20 * 60; ++i) {
+        g_time = i * dt;
+        step(s, queue, pool, dt);
+        if (i % 60 == 59) {
+            Vector3 p = HkRigidBody_GetCenterOfMassWorld(grid);
+            std::printf("%.0f\t%.3f\t%.3f\t%.3f\t%.3f\t%.3f%s\n", g_time + dt, p.X, p.Y, p.Z, len(HkRigidBody_GetLinearVelocity(grid)),
+                        len(HkRigidBody_GetAngularVelocity(grid)), HkRigidBody_GetIsActive(grid) ? "" : " asleep");
+        }
+    }
+}
+
 // ---- breakable and malleable constraints (scenes breakable, malleable)
 
 // A 1 t box of large blocks hanging on a fixed constraint from a fixed block, no
@@ -1017,6 +1278,18 @@ int main(int argc, char **argv)
         }
         if (name == "rotor") {
             rotor(queue, pool);
+            continue;
+        }
+        if (name == "queries") {
+            queries(queue, pool);
+            continue;
+        }
+        if (name == "detector") {
+            detector(queue, pool);
+            continue;
+        }
+        if (name == "phantom") {
+            phantom(queue, pool);
             continue;
         }
         if (name == "wheels") {
