@@ -35,7 +35,7 @@ fn break_reported() -> usize {
         std::env::var("HAVOK_SHIM_BREAK_POINTS")
             .ok()
             .and_then(|v| v.parse().ok())
-            .unwrap_or(1)
+            .unwrap_or(2)
     })
 }
 
@@ -138,6 +138,8 @@ pub struct Pair {
     /// The step whose contact was dropped because it would break, with the impulse at
     /// the limit to apply instead and where
     capped_step: u64,
+    /// Capped at an earlier step: only an impact's first step is capped
+    capped_before: bool,
     cap: (f64, V3),
 }
 
@@ -254,6 +256,7 @@ fn new_pair(a: *mut Body, b: *mut Body, step: u64, mat: &Material) -> Box<Pair> 
         logic_done: false,
         break_now: false,
         capped_step: 0,
+        capped_before: false,
         cap: (0.0, V3::ZERO),
     })
 }
@@ -439,9 +442,14 @@ fn collision_mass(b: &Body) -> f64 {
 /// step's contact would need (stopping the approach, with restitution, spread over the
 /// touching points as in `PairContacts::impulse`) goes over the limit, the pair's
 /// contacts are dropped for the step and the limit's worth of impulse is applied after
-/// it instead (`take_caps`). HAVOK_SHIM_BREAK_CAP=0 turns it off.
+/// it instead (`take_caps`). Only the first step of an impact is capped: capping every
+/// step let the grid sink into what it hit, and the impulses that pushed it back out
+/// broke it further. HAVOK_SHIM_BREAK_CAP=0 turns the cap off, 1 caps every step.
 fn cap_impulse(pair: &mut Pair, m: &ManifoldView, step: u64) {
-    if !break_cap() || pair.capped_step == step || !pair.props.max_impulse.is_finite() {
+    if break_cap() == 0 || pair.capped_step == step || !pair.props.max_impulse.is_finite() {
+        return;
+    }
+    if break_cap() == 2 && pair.capped_before {
         return;
     }
     let approach = m.points.iter().map(|p| -p.sep_vel).fold(0.0, f64::max);
@@ -462,13 +470,19 @@ fn cap_impulse(pair: &mut Pair, m: &ManifoldView, step: u64) {
     }
     let at = m.points.iter().map(|p| p.pos).sum::<V3>() / m.points.len().max(1) as f64;
     pair.capped_step = step;
+    pair.capped_before = true;
     pair.cap = (pair.props.max_impulse as f64 * n as f64, at);
     pair.impulse = per_point;
 }
 
-fn break_cap() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("HAVOK_SHIM_BREAK_CAP").map_or(true, |v| v != "0"))
+fn break_cap() -> u32 {
+    static ON: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("HAVOK_SHIM_BREAK_CAP")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(2)
+    })
 }
 
 /// The break-off util's logic callback for a new pair: the limit, or no breaking
