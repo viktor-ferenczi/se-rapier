@@ -139,6 +139,17 @@ pub struct PairContacts {
     pub impulse: f64,
 }
 
+/// A ray cast's hit: the body (its `user` value), the shape key of the primitive hit,
+/// where, the surface normal there, and the fraction of the ray to it
+#[derive(Clone, Copy, Debug)]
+pub struct RayHit {
+    pub user: u64,
+    pub key: u32,
+    pub pos: V3,
+    pub normal: V3,
+    pub fraction: f64,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum JointKind {
     Fixed,
@@ -240,6 +251,9 @@ pub trait Backend: Send {
     /// from it along `out` (away from the planet) hits is seen from behind. Returns the
     /// voxel body's `user` value.
     fn inside_voxel(&self, id: u64, out: V3) -> Option<u64>;
+    /// The ray's hits, nearest first (only the nearest unless `all`), on colliders that
+    /// aren't sensors and whose body passes `keep` (its `user` value)
+    fn cast_ray(&self, from: V3, to: V3, all: bool, keep: &dyn Fn(u64) -> bool) -> Vec<RayHit>;
     /// World AABB of a body's colliders
     fn aabb(&self, id: u64) -> Option<(V3, V3)>;
     /// A collider added to a body after creation, with the body's material and layers
@@ -268,6 +282,24 @@ impl ColliderInfo {
         let i = if self.keys.len() > 1 { sub as usize } else { 0 };
         self.keys.get(i).copied().unwrap_or(crate::shapes::NO_KEY)
     }
+}
+
+/// The child of a compound collider a world space ray hits at `toi` (0 for others)
+fn ray_child(c: &Collider, ray: &Ray, toi: f64) -> u32 {
+    let Some(compound) = c.shape().as_compound() else {
+        return 0;
+    };
+    let local = ray.inverse_transform_by(c.position());
+    compound
+        .shapes()
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (pose, s))| {
+            let t = s.cast_ray(pose, &local, toi + 1e-3, true)?;
+            Some((i, (t - toi).abs()))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map_or(0, |(i, _)| i as u32)
 }
 
 /// Identifies a contact point by the subshapes and features in contact
@@ -1111,6 +1143,39 @@ impl Backend for RapierBackend {
         };
         let n = triangle_normal(c, tri)?;
         (n.dot(out) > 0.0).then(|| self.colliders.get(&h).map(|i| i.user))?
+    }
+
+    fn cast_ray(&self, from: V3, to: V3, all: bool, keep: &dyn Fn(u64) -> bool) -> Vec<RayHit> {
+        let ray = Ray::new(from, to - from);
+        let wanted =
+            |h: ColliderHandle, _: &Collider| self.colliders.get(&h).is_some_and(|i| keep(i.user));
+        let filter = QueryFilter::default().exclude_sensors().predicate(&wanted);
+        let hit = |h: ColliderHandle, i: RayIntersection| {
+            let info = self.colliders.get(&h)?;
+            let c = self.w.colliders.get(h)?;
+            Some(RayHit {
+                user: info.user,
+                key: info.key(ray_child(c, &ray, i.time_of_impact)),
+                pos: ray.point_at(i.time_of_impact),
+                normal: i.normal,
+                fraction: i.time_of_impact,
+            })
+        };
+        if !all {
+            return self
+                .w
+                .cast_ray_and_get_normal(&ray, 1.0, true, filter)
+                .and_then(|(h, i)| hit(h, i))
+                .into_iter()
+                .collect();
+        }
+        let mut hits: Vec<RayHit> = self
+            .w
+            .intersect_ray(ray, 1.0, true, filter)
+            .filter_map(|(h, _, i)| hit(h, i))
+            .collect();
+        hits.sort_by(|a, b| a.fraction.total_cmp(&b.fraction));
+        hits
     }
 
     fn aabb(&self, id: u64) -> Option<(V3, V3)> {

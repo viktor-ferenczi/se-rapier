@@ -277,6 +277,17 @@ pub struct World {
 
 unsafe impl Send for World {}
 
+impl World {
+    /// Whether the group filter lets bodies on these layers collide
+    pub fn layers_collide(&self, a: u32, b: u32) -> bool {
+        self.collides_with[(a & 0x1f) as usize] >> (b & 0x1f) & 1 != 0
+    }
+}
+
+pub unsafe fn world_of<'a>(p: *mut c_void) -> &'a mut World {
+    world(p)
+}
+
 unsafe fn world<'a>(p: *mut c_void) -> &'a mut World {
     &mut *(p as *mut World)
 }
@@ -983,18 +994,6 @@ pub extern "C" fn HkWorld_FinishMtStep(
     _pool: *mut c_void,
 ) -> i32 {
     1
-}
-
-#[no_mangle]
-pub extern "C" fn HkWorld_CastRayFilterLayer(
-    _w: *mut c_void,
-    _from: Vector3,
-    _to: Vector3,
-    _layer: i32,
-    _use: u8,
-    _hit: *mut c_void,
-) -> i32 {
-    0
 }
 
 #[no_mangle]

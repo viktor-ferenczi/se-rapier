@@ -2539,29 +2539,6 @@ pub extern "C" fn HkWorld_CastShapeReturnContactBodyDatas(
     unsafe { std::mem::zeroed() }
 }
 #[no_mangle]
-pub extern "C" fn HkWorld_CastRayAll(
-    _world: *mut c_void,
-    _from: Vector3,
-    _to: Vector3,
-    _raycastFilterLayer: i32,
-    _buffer: *mut c_void,
-) {
-    stub("HkWorld_CastRayAll");
-}
-#[no_mangle]
-pub extern "C" fn HkWorld_CastRayCollisionFilter(
-    _world: *mut c_void,
-    _from: Vector3,
-    _to: Vector3,
-    _colllisionFilter: u32,
-    _ignoreConvexShape: u8,
-    _outConvexRadius: *mut c_void,
-    _hitInfo: *mut c_void,
-) -> i32 {
-    stub("HkWorld_CastRayCollisionFilter");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
 pub extern "C" fn HkWorld_MarkForWrite(_world: *mut c_void) {
     stub("HkWorld_MarkForWrite");
 }
