@@ -83,6 +83,10 @@ pub struct ModifiableManifold<'a> {
     // NOTE: we keep this a &'a mut u32 to emphasize the
     // fact that this can be modified.
     pub user_data: &'a mut u32,
+    /// The first body's dominance over the second in this manifold, that can be
+    /// modified: positive, the second body can't move the first; negative, the first
+    /// can't move the second. Starts as the difference of their dominance groups.
+    pub relative_dominance: &'a mut i16,
 }
 
 #[cfg(feature = "alloc")]

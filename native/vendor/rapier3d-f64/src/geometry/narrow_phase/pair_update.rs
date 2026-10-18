@@ -628,6 +628,7 @@ pub(super) fn process_pair(
                 let mut modifiable_normal = manifold.data.normal;
                 let mut modifiable_friction = manifold.data.friction;
                 let mut modifiable_restitution = manifold.data.restitution;
+                let mut modifiable_relative_dominance = manifold.data.relative_dominance;
 
                 let mut context = ContactModificationContext {
                     bodies,
@@ -643,6 +644,7 @@ pub(super) fn process_pair(
                         friction: &mut modifiable_friction,
                         restitution: &mut modifiable_restitution,
                         user_data: &mut modifiable_user_data,
+                        relative_dominance: &mut modifiable_relative_dominance,
                     }),
                 };
 
@@ -653,6 +655,7 @@ pub(super) fn process_pair(
                 manifold.data.friction = modifiable_friction;
                 manifold.data.restitution = modifiable_restitution;
                 manifold.data.user_data = modifiable_user_data;
+                manifold.data.relative_dominance = modifiable_relative_dominance;
             }
 
             // Localize solver contacts: bake skins (and hook-written `dist`) into the anchors, then
