@@ -210,20 +210,14 @@ def main() -> None:
         args.append("--no-render")
         env["PULSAR_NO_RENDER"] = "true"
     need = "3.7" if os.environ.get("NO_RENDER") == "1" else "5.5"
+    # RIG_BENCH=1: started by run-bench.sh, which holds the exclusive test lock and checked
+    # the RAM already; run-test.sh would wait for that lock forever, and nice skews timings
+    if os.environ.get("RIG_BENCH") == "1":
+        wrapper = []
+    else:
+        wrapper = ["nice", "-n", "10", str(PARALLEL / "run-test.sh"), need, "--"]
     # bash -ic: the interactive profile exports the GitHub token Pulsar uses for downloads
-    command = " ".join(
-        [
-            "exec",
-            "nice",
-            "-n",
-            "10",
-            str(PARALLEL / "run-test.sh"),
-            need,
-            "--",
-            str(LAUNCHER),
-        ]
-        + [f"'{a}'" for a in args]
-    )
+    command = " ".join(["exec"] + wrapper + [str(LAUNCHER)] + [f"'{a}'" for a in args])
     pulsar_log = PULSAR / "Legacy/info.log"
     log_start = (
         len(pulsar_log.read_text(errors="replace")) if pulsar_log.exists() else 0
