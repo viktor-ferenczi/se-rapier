@@ -330,6 +330,7 @@ public static class Scenarios
             "respawnrover" => new Rover(name, "RespawnRover"),
             "rotor" => new Rotor(),
             "connector" => new Couple("Connector"),
+            "rays" => new Rays(),
             "merge" => new Couple("LargeShipMergeBlock"),
             _ when name.StartsWith("in_") => new Inside(name),
             _ when name.StartsWith("ramp") => new Ramp(double.Parse(name.Substring(4))),
@@ -1137,6 +1138,56 @@ public static class Scenarios
             Plugin.Log(
                 $"{Name} t {t:F2}: gap {Vector3D.Dot(gap, axis):F3} across {Vector3D.Reject(gap, axis).Length():F3} speed {b.CubeGrid.Physics?.LinearVelocity.Length() ?? -1:F3} {state} grids {Grids.Count(g => !g.Closed)}"
             );
+        }
+    }
+
+    // Ray casts through the game's MyPhysics.CastRay: a static 2x2x2 large grid on the
+    // spot, rays straight down onto it, onto the terrain beside it, sideways through it
+    // (all hits), and with collision layers. Logs what each ray hit, how far, the normal.
+    private class Rays : Scenario
+    {
+        protected override double Duration => 3;
+        private bool done;
+
+        protected override void Setup() =>
+            Grid(MyCubeSize.Large, 2, 2, 2, Surface + Up * 6, isStatic: true);
+
+        private string Describe(Sandbox.Engine.Physics.MyPhysics.HitInfo? hit, Vector3D from)
+        {
+            if (hit == null)
+                return "no hit";
+            var h = hit.Value;
+            var e = ((VRage.Game.ModAPI.IHitInfo)h).HitEntity;
+            return $"{e?.GetType().Name ?? "null"} at {Vector3D.Distance(from, h.Position):F3} m normal.up {Vector3D.Dot(h.HkHitInfo.Normal, Up):F3} keys {h.HkHitInfo.ShapeKeyCount} [{string.Join(",", Enumerable.Range(0, Math.Min(8, h.HkHitInfo.ShapeKeyCount)).Select(i => h.HkHitInfo.GetShapeKey(i).ToString("x")))}] fraction {h.HkHitInfo.HitFraction:F4}";
+        }
+
+        protected override void Step(double t)
+        {
+            if (done || t < 1)
+                return;
+            done = true;
+            var g = Grids[0].PositionComp.WorldAABB.Center;
+            var side = Vector3D.Cross(Up, Tangent);
+            var cases = new (string, Vector3D, Vector3D, int)[]
+            {
+                ("down onto the grid", g + Up * 20, g - Up * 20, 0),
+                ("down onto the terrain", g + side * 15 + Up * 20, g + side * 15 - Up * 40, 0),
+                ("sideways through the grid", g - Tangent * 20, g + Tangent * 20, 0),
+                ("down onto the grid, character layer", g + Up * 20, g - Up * 20, 18),
+                ("down onto the grid, voxel-only layer 28", g + Up * 20, g - Up * 20, 28),
+                ("up into the sky", g + Up * 20, g + Up * 60, 0),
+            };
+            foreach (var (name, from, to, layer) in cases)
+            {
+                Plugin.Log(
+                    $"{Name}: {name}: {Describe(Sandbox.Engine.Physics.MyPhysics.CastRay(from, to, layer), from)}"
+                );
+                var all = new List<Sandbox.Engine.Physics.MyPhysics.HitInfo>();
+                Sandbox.Engine.Physics.MyPhysics.CastRay(from, to, all, layer);
+                Plugin.Log(
+                    $"{Name}: {name}, all hits: {all.Count}: {string.Join("; ", all.Select(x => Describe(x, from)))}"
+                );
+            }
         }
     }
 

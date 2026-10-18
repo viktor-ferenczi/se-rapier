@@ -228,6 +228,12 @@ def main() -> None:
     log_start = (
         len(pulsar_log.read_text(errors="replace")) if pulsar_log.exists() else 0
     )
+
+    def build_failed() -> bool:
+        text = pulsar_log.read_text(errors="replace") if pulsar_log.exists() else ""
+        # Pulsar may start a new log
+        return "Failed to build" in text[log_start if len(text) >= log_start else 0 :]
+
     process = subprocess.Popen(
         ["bash", "-ic", command],
         cwd=PULSAR,
@@ -244,6 +250,8 @@ def main() -> None:
         )
         deadline = time.monotonic() + 2400
         while True:
+            if build_failed():
+                raise SystemExit("a plugin failed to build, see Legacy/info.log")
             if process.poll() is not None:
                 raise SystemExit("client exited before the Remote API came up")
             if time.monotonic() > deadline:
@@ -261,9 +269,7 @@ def main() -> None:
         log = OUT / "probe.log"
         deadline = time.monotonic() + TIMEOUT
         while time.monotonic() < deadline:
-            text = pulsar_log.read_text(errors="replace") if pulsar_log.exists() else ""
-            # Pulsar may start a new log
-            if "Failed to build" in text[log_start if len(text) >= log_start else 0 :]:
+            if build_failed():
                 print("[rig] a plugin failed to build, see Legacy/info.log", flush=True)
                 break
             if process.poll() is not None:
