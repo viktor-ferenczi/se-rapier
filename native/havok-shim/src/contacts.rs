@@ -371,6 +371,11 @@ pub struct Hook<'a> {
 }
 
 impl ContactHook for Hook<'_> {
+    fn collides(&self, a: u64, b: u64) -> bool {
+        let (a, b) = unsafe { (&*(a as *const Body), &*(b as *const Body)) };
+        crate::queries::system_collides(a.filter_info, b.filter_info).unwrap_or(true)
+    }
+
     fn manifold(&self, m: &ManifoldView, mat: &mut Material) {
         let (a, b) = (m.a as *mut Body, m.b as *mut Body);
         let (ba, bb) = unsafe { (&*a, &*b) };

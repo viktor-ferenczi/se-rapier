@@ -43,13 +43,18 @@ impl From<&RayHit> for HitInfo {
 /// Havok's group filter: two filter infos collide if their layers do and, in the same
 /// non-zero system group, neither sub system is the one the other doesn't collide with
 pub fn collides(w: &World, a: u32, b: u32) -> bool {
+    system_collides(a, b).unwrap_or_else(|| w.layers_collide(a & 0x1f, b & 0x1f))
+}
+
+/// The group filter's verdict for two filter infos in the same non-zero system group;
+/// None for others, which the layers decide
+pub fn system_collides(a: u32, b: u32) -> Option<bool> {
     let (ga, gb) = (a >> 16, b >> 16);
-    if ga != 0 && ga == gb {
+    (ga != 0 && ga == gb).then(|| {
         let (ida, dca) = ((a >> 5) & 0x1f, (a >> 10) & 0x1f);
         let (idb, dcb) = ((b >> 5) & 0x1f, (b >> 10) & 0x1f);
-        return ida != dcb && idb != dca;
-    }
-    w.layers_collide(a & 0x1f, b & 0x1f)
+        ida != dcb && idb != dca
+    })
 }
 
 /// Casts a ray as a body with `filter_info` would collide (None: hits everything)

@@ -125,6 +125,9 @@ pub struct Material {
 /// Called during the step for every contact manifold, before the solver.
 pub trait ContactHook {
     fn manifold(&self, m: &ManifoldView, mat: &mut Material);
+    /// Whether two bodies (their `user` values) may touch at all. The collision layers
+    /// are already checked; this is for what the layers can't say, Havok's system groups.
+    fn collides(&self, a: u64, b: u64) -> bool;
 }
 
 /// A touching pair after the step, as the solver saw it
@@ -596,6 +599,16 @@ struct Hooks<'a> {
 unsafe impl Sync for Hooks<'_> {}
 
 impl PhysicsHooks for Hooks<'_> {
+    // Havok's constraints don't keep their bodies from colliding: the game's group filter
+    // does, for the parts that share a grid's system group (wheels, piston and door
+    // subparts). So joints keep their contacts and this filter applies the system groups.
+    fn filter_contact_pair(&self, ctx: &PairFilterContext) -> Option<SolverFlags> {
+        match (self.info.get(&ctx.collider1), self.info.get(&ctx.collider2)) {
+            (Some(i1), Some(i2)) if !self.hook.collides(i1.user, i2.user) => None,
+            _ => Some(SolverFlags::default()),
+        }
+    }
+
     fn modify_solver_contacts(&self, ctx: &mut ContactModificationContext) {
         let (Some(i1), Some(i2)) = (self.info.get(&ctx.collider1), self.info.get(&ctx.collider2))
         else {
@@ -762,7 +775,6 @@ impl RapierBackend {
             )
             .local_frame1(Pose::from_parts(j.f2.0, j.f2.1))
             .local_frame2(Pose::from_parts(j.f1.0, j.f1.1))
-            .contacts_enabled(false)
             .softness(SpringCoefficients::new(wheel_softness(), 1.0))
             .limits(JointAxis::LinY, [travel.0, travel.1])
             .motor_position(JointAxis::LinY, 0.0, spring.0, spring.1);
@@ -779,8 +791,7 @@ impl RapierBackend {
         if let JointKind::Prismatic { limits } = j.kind {
             let mut b = GenericJointBuilder::new(JointAxesMask::LOCKED_PRISMATIC_AXES)
                 .local_frame1(Pose::from_parts(j.f1.0, j.f1.1))
-                .local_frame2(Pose::from_parts(j.f2.0, j.f2.1))
-                .contacts_enabled(false);
+                .local_frame2(Pose::from_parts(j.f2.0, j.f2.1));
             if let Some((lo, hi)) = limits {
                 b = b.limits(JointAxis::LinX, [lo, hi]);
             }
@@ -810,8 +821,7 @@ impl RapierBackend {
         };
         let mut b = GenericJointBuilder::new(axes)
             .local_frame1(Pose::from_parts(f1.0, f1.1))
-            .local_frame2(Pose::from_parts(f2.0, f2.1))
-            .contacts_enabled(false);
+            .local_frame2(Pose::from_parts(f2.0, f2.1));
         if let Some((velocity, max_torque)) = motor {
             b = b
                 .motor_velocity(JointAxis::AngX, velocity, MOTOR_GAIN)
@@ -927,7 +937,9 @@ impl Backend for RapierBackend {
                 .friction(d.friction)
                 .restitution(d.restitution)
                 .collision_groups(groups)
-                .active_hooks(ActiveHooks::MODIFY_SOLVER_CONTACTS);
+                .active_hooks(
+                    ActiveHooks::MODIFY_SOLVER_CONTACTS | ActiveHooks::FILTER_CONTACT_PAIRS,
+                );
             let h = self
                 .w
                 .colliders
@@ -1343,7 +1355,7 @@ impl Backend for RapierBackend {
             .friction(e.friction)
             .restitution(e.restitution)
             .collision_groups(e.groups)
-            .active_hooks(ActiveHooks::MODIFY_SOLVER_CONTACTS);
+            .active_hooks(ActiveHooks::MODIFY_SOLVER_CONTACTS | ActiveHooks::FILTER_CONTACT_PAIRS);
         let user = e.user;
         let h = self
             .w
