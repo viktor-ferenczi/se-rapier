@@ -35,7 +35,7 @@ fn break_reported() -> usize {
         std::env::var("HAVOK_SHIM_BREAK_POINTS")
             .ok()
             .and_then(|v| v.parse().ok())
-            .unwrap_or(2)
+            .unwrap_or(1)
     })
 }
 
