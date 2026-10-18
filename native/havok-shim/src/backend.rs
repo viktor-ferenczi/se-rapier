@@ -237,12 +237,17 @@ pub struct BodyState {
 pub trait Backend: Send {
     fn add_body(&mut self, desc: &BodyDesc) -> u64;
     fn remove_body(&mut self, id: u64);
+    // Pose, velocity and impulse changes wake a sleeping body, as Havok's activate does,
+    // but leave an awake body's sleep timer alone: the game pushes some grids every frame
+    // (thrust that holds a hovering ship, the suspension), and Havok still deactivates them
     fn set_pose(&mut self, id: u64, pos: V3, rot: Q);
     fn set_velocity(&mut self, id: u64, lin: V3, ang: V3);
     /// Linear and angular damping
     fn set_damping(&mut self, id: u64, lin: f64, ang: f64);
     /// Friction and restitution of all of a body's colliders
     fn set_material(&mut self, id: u64, friction: f64, restitution: f64);
+    /// A new collision layer and the layers it collides with, for all of a body's colliders
+    fn set_layer(&mut self, id: u64, layer: u32, layer_mask: u32);
     fn apply_impulse(&mut self, id: u64, impulse: V3, point: Option<V3>);
     fn apply_angular_impulse(&mut self, id: u64, impulse: V3);
     /// A force kept for the next step only (gravity actions)
@@ -258,6 +263,15 @@ pub trait Backend: Send {
     fn contacts(&self, want: &dyn Fn(u64, u64) -> bool, out: &mut Vec<PairContacts>);
     fn state(&self, id: u64) -> BodyState;
     fn sleeping(&self, id: u64) -> bool;
+    /// Why an awake body doesn't sleep, for HAVOK_SHIM_SLEEP_DEBUG: its speeds, sleep
+    /// timer and contacts
+    fn sleep_debug(&self, _id: u64) -> String {
+        String::new()
+    }
+    /// The body's sleep timer (seconds it has been still), for HAVOK_SHIM_SLEEP_DEBUG
+    fn sleep_timer(&self, _id: u64) -> f64 {
+        0.0
+    }
     /// Puts a body to sleep or wakes it
     fn set_sleeping(&mut self, id: u64, sleep: bool);
     fn set_can_sleep(&mut self, id: u64, can: bool);
@@ -521,6 +535,15 @@ const SEAM_COS: f64 = 0.5;
 pub fn sleep_speed() -> f64 {
     static K: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
     *K.get_or_init(|| env_param("HAVOK_SHIM_SLEEP_SPEED", 0.1))
+}
+
+/// The interaction groups of a collision layer (Havok's group filter, 0..31)
+fn layer_groups(layer: u32, layer_mask: u32) -> InteractionGroups {
+    InteractionGroups::new(
+        Group::from_bits_truncate(1 << layer),
+        Group::from_bits_truncate(layer_mask),
+        InteractionTestMode::And,
+    )
 }
 
 /// Both thresholds: a body built unable to sleep has -1 in each, and one left there keeps
@@ -969,11 +992,7 @@ impl Backend for RapierBackend {
             set_sleep_thresholds(a, d.can_sleep && d.motion != Motion::Character);
             a.time_until_sleep = sleep_seconds();
         }
-        let groups = InteractionGroups::new(
-            Group::from_bits_truncate(1 << d.layer),
-            Group::from_bits_truncate(d.layer_mask),
-            InteractionTestMode::And,
-        );
+        let groups = layer_groups(d.layer, d.layer_mask);
         // Convex pieces go into one compound collider (its own BVH, like Havok's grid
         // shape): a collider per block piece costs 3 to 30 times the step time.
         let mut parts = vec![];
@@ -1082,7 +1101,8 @@ impl Backend for RapierBackend {
             if b.is_kinematic() {
                 b.set_next_kinematic_position(Pose::from_parts(pos, rot));
             }
-            b.set_position(Pose::from_parts(pos, rot), true);
+            let wake = b.is_sleeping();
+            b.set_position(Pose::from_parts(pos, rot), wake);
         }
     }
 
@@ -1098,6 +1118,22 @@ impl Backend for RapierBackend {
             if let Some(c) = self.w.colliders.get_mut(h) {
                 c.set_friction(friction);
                 c.set_restitution(restitution);
+            }
+        }
+    }
+
+    fn set_layer(&mut self, id: u64, layer: u32, layer_mask: u32) {
+        let groups = layer_groups(layer, layer_mask);
+        let Some(e) = self.bodies.get_mut(&id) else {
+            return;
+        };
+        e.groups = groups;
+        let Some(b) = self.w.bodies.get(e.handle) else {
+            return;
+        };
+        for h in b.colliders().to_vec() {
+            if let Some(c) = self.w.colliders.get_mut(h) {
+                c.set_collision_groups(groups);
             }
         }
     }
@@ -1119,8 +1155,9 @@ impl Backend for RapierBackend {
             .get(&id)
             .and_then(|e| self.w.bodies.get_mut(e.handle))
         {
-            b.set_linvel(lin, true);
-            b.set_angvel(ang, true);
+            let wake = b.is_sleeping();
+            b.set_linvel(lin, wake);
+            b.set_angvel(ang, wake);
         }
     }
 
@@ -1130,9 +1167,10 @@ impl Backend for RapierBackend {
             .get(&id)
             .and_then(|e| self.w.bodies.get_mut(e.handle))
         {
+            let wake = b.is_sleeping();
             match point {
-                Some(p) => b.apply_impulse_at_point(impulse, p, true),
-                None => b.apply_impulse(impulse, true),
+                Some(p) => b.apply_impulse_at_point(impulse, p, wake),
+                None => b.apply_impulse(impulse, wake),
             }
         }
     }
@@ -1143,7 +1181,8 @@ impl Backend for RapierBackend {
             .get(&id)
             .and_then(|e| self.w.bodies.get_mut(e.handle))
         {
-            b.apply_torque_impulse(impulse, true);
+            let wake = b.is_sleeping();
+            b.apply_torque_impulse(impulse, wake);
         }
     }
 
@@ -1174,7 +1213,7 @@ impl Backend for RapierBackend {
         if let Some(joint) = self
             .joints
             .get(&id)
-            .and_then(|h| self.w.impulse_joints.get_mut(*h, true))
+            .and_then(|h| self.w.impulse_joints.get_mut(*h, false))
         {
             joint.data = Self::joint(j);
         }
@@ -1301,6 +1340,71 @@ impl Backend for RapierBackend {
             .is_some_and(|b| b.is_sleeping())
     }
 
+    fn sleep_timer(&self, id: u64) -> f64 {
+        self.bodies
+            .get(&id)
+            .and_then(|e| self.w.bodies.get(e.handle))
+            .map_or(0.0, |b| b.activation().time_since_can_sleep)
+    }
+
+    fn sleep_debug(&self, id: u64) -> String {
+        let Some(b) = self
+            .bodies
+            .get(&id)
+            .and_then(|e| self.w.bodies.get(e.handle))
+        else {
+            return String::new();
+        };
+        let a = b.activation();
+        let (mut pairs, mut points, mut depth, mut impulse) = (0, 0, 0.0f64, 0.0f64);
+        let mut others = vec![];
+        for &c in b.colliders() {
+            for pair in self.w.narrow_phase.contact_pairs_with(c) {
+                if !pair.has_any_active_contact() {
+                    continue;
+                }
+                pairs += 1;
+                let other = if pair.collider1 == c {
+                    pair.collider2
+                } else {
+                    pair.collider1
+                };
+                if let Some(o) = self.w.colliders.get(other).and_then(|o| o.parent()) {
+                    if let Some(ob) = self.w.bodies.get(o) {
+                        let kind = if ob.is_fixed() {
+                            "fixed"
+                        } else if ob.is_sleeping() {
+                            "asleep"
+                        } else {
+                            "awake"
+                        };
+                        if others.len() < 4 && !others.contains(&kind) {
+                            others.push(kind);
+                        }
+                    }
+                }
+                for m in pair.manifolds() {
+                    for pt in &m.points {
+                        points += 1;
+                        depth = depth.max(-pt.dist);
+                        impulse += pt.data.impulse;
+                    }
+                }
+            }
+        }
+        format!(
+            "v {:.4} w {:.4} vdir {:.2?} mass {:.0} timer {:.2}/{:.2} threshold {:.3} colliders {} pairs {pairs} points {points} depth {depth:.4} impulse {impulse:.1} with {others:?}",
+            b.linvel().length(),
+            b.angvel().length(),
+            b.linvel().normalize_or_zero(),
+            b.mass(),
+            a.time_since_can_sleep,
+            a.time_until_sleep,
+            a.normalized_linear_threshold,
+            b.colliders().len(),
+        )
+    }
+
     fn set_sleeping(&mut self, id: u64, sleep: bool) {
         if let Some(b) = self
             .bodies
@@ -1309,7 +1413,7 @@ impl Backend for RapierBackend {
         {
             if sleep {
                 b.sleep();
-            } else {
+            } else if b.is_sleeping() {
                 b.wake_up(true);
             }
         }

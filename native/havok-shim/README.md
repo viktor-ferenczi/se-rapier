@@ -22,6 +22,9 @@ match the released ones.
 Setting `HAVOK_SHIM_DEBUG` (to any value) logs body creation and motion type changes to
 stderr. `HAVOK_SHIM_TRACE=<n>` logs the first n calls of each traced export (velocity,
 force, impulse, mass and gravity setters) with their arguments.
+`HAVOK_SHIM_SLEEP_DEBUG=<seconds>` logs every awake dynamic body that often: its speeds,
+sleep timer, contacts, and how often its sleep timer went back to zero between steps
+(the game's calls) and inside them (Rapier's stillness check).
 
 ## Engine parameters
 
@@ -85,7 +88,8 @@ version string (`<crate version>-dev` for local builds).
   flying state) and the ground check, tuned against the real Havok in the ABI bench
   scene `character`.
 - `ragdoll.rs`: physics systems loaded from tagfiles, the character's ragdoll bodies
-  and constraints (ragdoll constraints become ball joints).
+  and constraints (ragdoll constraints become ball joints with their twist, cone and
+  plane limits and friction).
 - `constraints.rs`: fixed constraints (connectors, landing gear, pistons with their
   moving pivot) and limited hinges with a velocity motor (rotors) become joints;
   constraint listeners get their added and removed callbacks.
@@ -111,7 +115,9 @@ motors, breakable and malleable constraints, custom wheels (suspension, steering
 friction, the parking brake's angle lock), constraint listeners, voxel collision,
 contact events and collision damage with the impulse cap at the break-off limit, the
 character controller, the ragdoll, sleeping (deactivation) with the activation
-listeners, ray casts, shape casts, penetration queries and phantom callback shapes
+listeners (as in Havok, setting a pose or velocity, an impulse or Activate wakes a
+sleeping body but leaves an awake body's sleep timer alone, and a collision filter
+change wakes nothing), ray casts, shape casts, penetration queries and phantom callback shapes
 (connectors, merge blocks, gravity generators: an enter and a leave per child of a
 container, as Havok reports them). Run through the SE1-0172 `havok_bench` (scenes built
 the way the game builds them, through the C ABI), it reproduces the standalone Rapier
@@ -119,6 +125,6 @@ results; the ABI bench compares it with the real Havok.
 
 Stubbed: the phantom objects (`HkSimpleShapePhantom`, `HkpAabbPhantom`; only a
 character proxy the game doesn't use takes one), the shape cast that returns a native
-contact point, MOPP shape queries, ragdoll joint limits, and every function in
+contact point, MOPP shape queries, and every function in
 `generated.rs`. Convex transform shapes ignore their scale, which is 1 in every vanilla
 model.
