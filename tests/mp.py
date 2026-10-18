@@ -13,10 +13,12 @@ Environment, besides rig.py's (SLOT, OUT, SHIM_SO, REMOTE_REPO, BASE_PULSAR, ...
     SERVER_ENGINE   havok or shim
     CLIENT_ENGINES  one per client, comma separated, e.g. shim,havok
     SCENARIOS       the probe's scenarios each client runs
+    SERVER_SCENARIOS  the probe's scenarios the server runs once a client plays (none:
+                    the server runs no probe)
     MAGNETAR        Magnetar install (~/.config/Magnetar)
     DS64            DedicatedServer64 of the Steam install
     DT_REPO         DirectTransport working copy (~/ws/se/se1/direct-transport)
-Results: OUT/server.log, OUT/c<i>/probe.log and probe.tsv.
+Results: OUT/server.log, OUT/server/ and OUT/c<i>/ (probe.log and probe.tsv).
 """
 
 import os
@@ -40,6 +42,7 @@ DT_REPO = Path(os.environ.get("DT_REPO", rig.WORKSPACE / "se1/direct-transport")
 SERVER_ENGINE = os.environ.get("SERVER_ENGINE", "shim")
 CLIENT_ENGINES = os.environ.get("CLIENT_ENGINES", "shim").split(",")
 SHIM = Path(os.environ["SHIM_SO"])
+SERVER_SCENARIOS = os.environ.get("SERVER_SCENARIOS", "")
 ROOT = HOME / f".se-test/{rig.TASK}-ds0"
 SERVER_PORT = 28000 + 10 * rig.SLOT
 STEAM_PORT = 29000 + 10 * rig.SLOT
@@ -122,7 +125,16 @@ class Server:
             DT_REPO,
             "DirectTransportServer.xml",
         )
-        rig.write_profile(self.config, ["direct-transport"])
+        plugins = ["direct-transport"]
+        if SERVER_SCENARIOS:
+            rig.register_source(
+                self.config / "Sources/sources.xml",
+                "rapier-probe",
+                rig.HERE / "probe",
+                "RapierProbe.xml",
+            )
+            plugins.append("rapier-probe")
+        rig.write_profile(self.config, plugins)
         use_engine(self.config, SERVER_ENGINE)
         rig.make_world(self.world)
         for name in ("Sandbox.sbc", "Sandbox_config.sbc"):
@@ -155,6 +167,7 @@ class Server:
 
     def start(self, timeout: float = 2400) -> None:
         stop(self.pid_file, str(self.config))
+        (rig.OUT / "server").mkdir(parents=True, exist_ok=True)
         for old in self.data.glob("SpaceEngineersDedicated*.log"):
             old.unlink()
         process = launch(
@@ -173,7 +186,11 @@ class Server:
                 self.data,
             ],
             MAGNETAR,
-            {"SE_DIRECT_TRANSPORT": "1"},
+            {
+                "SE_DIRECT_TRANSPORT": "1",
+                "RAPIER_PROBE_OUT": str(rig.OUT / "server"),
+                "RAPIER_PROBE_SCENARIOS": SERVER_SCENARIOS,
+            },
             self.log,
             self.pid_file,
             "6",

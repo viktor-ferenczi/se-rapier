@@ -90,6 +90,15 @@ public class Plugin : IPlugin
             }
             if (Now - readyAt < 10) // let the planet and the station settle
                 return;
+            // A dedicated server runs its scenarios once a client plays (multiplayer rig)
+            if (
+                current == null
+                && Sandbox.Engine.Platform.Game.IsDedicated
+                && !Sandbox
+                    .Game.Multiplayer.Sync.Players.GetOnlinePlayers()
+                    .Any(p => p.Character != null && !p.Character.IsDead)
+            )
+                return;
             // A client joining a server respawns (the rig clicks it) before it can play
             if (
                 current == null
@@ -239,6 +248,22 @@ public static class Corrections
 
     public static void Clear() => Stats.Clear();
 
+    /// The corrections of all grids since the last Clear
+    public static string ReportGrids()
+    {
+        var grids = Stats
+            .Where(kv =>
+                MyEntities.GetEntityById(kv.Key) is MyCubeGrid || !MyEntities.EntityExists(kv.Key)
+            )
+            .Select(kv => kv.Value)
+            .ToList();
+        var frames = grids.Sum(g => g.Frames);
+        if (frames == 0)
+            return "grid corrections none";
+        var corrected = grids.Sum(g => g.Corrected);
+        return $"grid corrections {corrected}/{frames} frames of {grids.Count} entities ({corrected / (frames / 3600.0):F0}/min) sum {grids.Sum(g => g.Sum):F3} m max {grids.Max(g => g.Max):F3} m resets {grids.Sum(g => g.Resets)}";
+    }
+
     /// The corrections of an entity since the last Clear, per minute of predicted frames
     public static string Report(MyEntity e)
     {
@@ -253,6 +278,23 @@ public static class Corrections
 // cancel a scenario's movement, so a scenario's movement replaces the input.
 [HarmonyPatch(typeof(MyCharacter), nameof(MyCharacter.MoveAndRotate))]
 public static class MovePatch
+{
+    public static Vector3? Forced;
+
+    public static void Prefix(ref Vector3 moveIndicator)
+    {
+        if (Forced is Vector3 m)
+            moveIndicator = m;
+    }
+}
+
+// The same for a cockpit the client sits in (mp_drive)
+[HarmonyPatch(
+    typeof(MyShipController),
+    nameof(MyShipController.MoveAndRotate),
+    new[] { typeof(Vector3), typeof(Vector2), typeof(float) }
+)]
+public static class ShipMovePatch
 {
     public static Vector3? Forced;
 
@@ -308,7 +350,7 @@ public abstract class Scenario
         Start = Plugin.Now;
         Setup();
         Plugin.Log($"{Name}: planet {Planet.StorageName} at {Surface}");
-        startPos = Pos(Tracked);
+        startPos = Tracked != null ? Pos(Tracked) : Surface;
         initialBlocks = Grids.Count > 0 ? Grids[0].BlocksCount : 0;
     }
 
@@ -346,6 +388,9 @@ public abstract class Scenario
 
     protected virtual void Step(double t) { }
 
+    /// Whether the scenario is over at `t`
+    public virtual bool Done(double t) => t >= Duration;
+
     public bool Tick()
     {
         var t = Plugin.Now - Start;
@@ -361,7 +406,7 @@ public abstract class Scenario
                 $"{Name}\t{t:F2}\t{lastHeight:F3}\t{lastSpeed:F3}\t{g.Physics.AngularVelocity.Length():F3}\t{moved:F3}"
             );
         }
-        return t < Duration;
+        return !Done(t);
     }
 
     public virtual string Summary()
@@ -451,11 +496,14 @@ public static class Scenarios
             "char_die" => new CharDie(),
             "wake" => new Wake(),
             _ when name.StartsWith("rover") => new Rover(name),
+            "mp_rover" => new Rover("rover_0.6_60", seat: true),
+            "mp_drive" => new Drive(),
             "respawnrover" => new Rover(name, "RespawnRover"),
             "rotor" => new Rotor(),
             "connector" => new Couple("Connector"),
             "rays" => new Rays(),
             "bump" => new Bump(),
+            _ when name.StartsWith("watch_") => new Watch(double.Parse(name.Substring(6))),
             _ when name.StartsWith("lifters") || name.StartsWith("pile") || name == "bigship" =>
                 new Load(name),
             "merge" => new Couple("LargeShipMergeBlock"),
@@ -700,9 +748,15 @@ public static class Scenarios
         private readonly List<MyCubeGrid> spawned = new();
         private bool ready;
 
-        public Rover(string name, string prefab = null)
+        /// mp_rover (multiplayer rig, on the server): the rover gets a seat for the client's
+        /// character, which drives it (mp_drive); the server only seats it
+        private readonly bool seat;
+        private bool seated;
+
+        public Rover(string name, string prefab = null, bool seat = false)
         {
             this.prefab = prefab;
+            this.seat = seat;
             var parts = name.Split('_');
             if (parts.Length >= 3)
                 (power, speedLimit) = (float.Parse(parts[1]), float.Parse(parts[2]));
@@ -710,7 +764,7 @@ public static class Scenarios
                 friction = float.Parse(parts[3]);
         }
 
-        protected override double Duration => 18;
+        protected override double Duration => seat ? 60 : 18;
         private string phase = "";
         private Vector3D forward,
             spot;
@@ -763,6 +817,14 @@ public static class Scenarios
                     Enabled = true,
                 }
             );
+            if (seat)
+                ob.CubeBlocks.Add(
+                    new MyObjectBuilder_Cockpit
+                    {
+                        SubtypeName = "LargeBlockCockpitSeat",
+                        Min = new SerializableVector3I(0, 1, -1),
+                    }
+                );
             // A suspension's Up is its axle, its Forward the suspension travel
             foreach (var side in new[] { -1, 1 })
             foreach (var z in new[] { -2, 2 })
@@ -793,6 +855,13 @@ public static class Scenarios
             MyAPIGateway.Entities.RemapObjectBuilder(ob);
             var grid = (MyCubeGrid)MyEntities.CreateFromObjectBuilderAndAdd(ob, false);
             Grids.Add(grid);
+            // The server validates the client's use of the seat by ownership: the rover is
+            // the playing client's
+            var player = seat
+                ? Sandbox.Game.Multiplayer.Sync.Players.GetOnlinePlayers().FirstOrDefault()
+                : null;
+            if (player != null)
+                grid.ChangeGridOwnership(player.Identity.IdentityId, MyOwnershipShareModeEnum.All);
             var attach = AccessTools.Method(
                 typeof(MyMechanicalConnectionBlockBase),
                 "CreateTopPartAndAttach"
@@ -882,6 +951,24 @@ public static class Scenarios
 
         protected override void Step(double t)
         {
+            // The client drives (mp_drive). The server seats it 10 s in, once the client has
+            // the rover: a client seated in a grid it hasn't received yet crashed in its HUD,
+            // and its own request is refused 15 m away from the seat
+            if (seat)
+            {
+                if (seated || t < 10)
+                    return;
+                seated = true;
+                var cockpit = Grids[0].GetFatBlocks().OfType<MyCockpit>().First();
+                var pilot = Sandbox
+                    .Game.Multiplayer.Sync.Players.GetOnlinePlayers()
+                    .Select(p => p.Character)
+                    .FirstOrDefault(c => c != null && !c.IsDead);
+                if (pilot != null && cockpit.Pilot == null)
+                    cockpit.AttachPilot(pilot, MyUtils.GetRandomInt(1000000));
+                Plugin.Log($"{Name} t {t:F2}: seated {pilot?.DisplayName ?? "nobody"}");
+                return;
+            }
             if (Grids.Count == 0)
             {
                 if (!ready)
@@ -1679,6 +1766,112 @@ public static class Scenarios
     {
         protected override void Setup() =>
             Grid(MyCubeSize.Large, 3, 1, 5, Surface + Up * 2.5, (Vector3)(Tangent * 10));
+    }
+
+    // A client of the multiplayer rig driving the server's rover (mp_rover): waits up to
+    // 30 s for the seat (asking for it too), then drives forward 10 s, turns right while driving
+    // 5 s and lets go 5 s. Logs the grid's speed each second and, at the end, the client's
+    // prediction corrections of the grid.
+    private class Drive : Scenario
+    {
+        private MyShipController controller;
+        private double seatedAt = -1,
+            nextLog,
+            nextRequest = 1;
+
+        protected override double Duration => 60;
+
+        protected override MyEntity Tracked => controller?.CubeGrid;
+
+        protected override void Setup() { }
+
+        protected override void Step(double t)
+        {
+            if (controller == null)
+            {
+                controller = MySession.Static.ControlledEntity as MyShipController;
+                if (controller == null)
+                {
+                    // Asks for the seat of the server's rover once it streamed in, as the
+                    // use key would (the server checks no distance)
+                    if (t >= nextRequest)
+                    {
+                        nextRequest = t + 3;
+                        var seat = MyEntities
+                            .GetEntities()
+                            .OfType<MyCubeGrid>()
+                            .Where(g => g.DisplayName == "Probemp_rover")
+                            .SelectMany(g => g.GetFatBlocks().OfType<MyCockpit>())
+                            .FirstOrDefault();
+                        var character = MySession.Static.LocalCharacter;
+                        var grids = MyEntities.GetEntities().OfType<MyCubeGrid>().ToList();
+                        Plugin.Log(
+                            $"{Name} t {t:F0}: {grids.Count} grids ({string.Join(", ", grids.Select(g => g.DisplayName).Distinct().Take(6))}), seat {(seat == null ? "none" : seat.CanUse(VRage.Game.Entity.UseObject.UseActionEnum.Manipulate, character).ToString())}"
+                        );
+                        if (seat != null && character != null)
+                            seat.RequestUse(
+                                VRage.Game.Entity.UseObject.UseActionEnum.Manipulate,
+                                character
+                            );
+                    }
+                    return;
+                }
+                seatedAt = t;
+                Corrections.Clear();
+                Plugin.Log($"{Name} t {t:F2}: seated in {controller.CubeGrid.DisplayName}");
+            }
+            var d = t - seatedAt;
+            var move =
+                d < 10 ? new Vector3(0, 0, -1)
+                : d < 15 ? new Vector3(1, 0, -1)
+                : Vector3.Zero;
+            ShipMovePatch.Forced = move;
+            controller.MoveAndRotate(move, Vector2.Zero, 0);
+            if (d >= nextLog)
+            {
+                nextLog = d + 1;
+                Plugin.Log(
+                    $"{Name} t {d:F0}: speed {controller.CubeGrid.Physics?.LinearVelocity.Length():F2} {Corrections.Report(controller.CubeGrid)}"
+                );
+            }
+        }
+
+        public override bool Done(double t) => controller == null ? t > 30 : t - seatedAt > 20;
+
+        public override string Summary() =>
+            controller == null
+                ? "never seated"
+                : $"speed {controller.CubeGrid.Physics?.LinearVelocity.Length():F2} {Corrections.Report(controller.CubeGrid)}";
+
+        public override void Cleanup() => ShipMovePatch.Forced = null;
+    }
+
+    // A client of the multiplayer rig watching the grids the server's scenarios move:
+    // logs the corrections of every grid it predicts every 5 s, for `seconds`.
+    private class Watch : Scenario
+    {
+        private readonly double seconds;
+        private double nextLog = 5;
+
+        public Watch(double seconds) => this.seconds = seconds;
+
+        protected override double Duration => seconds;
+
+        protected override MyEntity Tracked => null;
+
+        protected override void Setup() => Corrections.Clear();
+
+        protected override void Step(double t)
+        {
+            if (t < nextLog)
+                return;
+            nextLog = t + 5;
+            Plugin.Log($"{Name} t {t:F0}: {Corrections.ReportGrids()}");
+        }
+
+        public override string Summary() => Corrections.ReportGrids();
+
+        public override void Cleanup() { }
     }
 
     // Physics load for timing the step (step 7, spike 5). lifters_N: N 3x3x3 large grids in
