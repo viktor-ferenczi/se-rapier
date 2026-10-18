@@ -238,6 +238,8 @@ bool HkWorld_CastShapeReturnContactBodyDatas(void *, Vector3, void *, Matrix, ui
 // mass changer (scene masschanger)
 void *HkMassChangerUtil_Create(void *, int32_t, float, float);
 void HkEntity_SetProperty(void *, int32_t, float);
+// restitution (scene restitution)
+void HkRigidBody_SetRestitution(void *, float);
 }
 
 struct IntermediateBuffer { // HkManagedIntermediateBuffer.Native
@@ -313,7 +315,9 @@ inline WorldCInfo game_world_cinfo(Vector3 gravity, int iterations = 8, int micr
     const float bp = 100000.f;
     c.Gravity = gravity;
     c.BroadPhaseQuerySize = 1024;
-    c.ContactRestingVelocity = 1.f;
+    // MyPhysics.RestingVelocity: float max unless BallFriendlyPhysics, so Havok never
+    // applies restitution between moving bodies
+    c.ContactRestingVelocity = 3.40282e38f;
     c.BroadPhaseBorderBehaviour = 2;
     c.BroadPhaseWorldAabb = {{-bp / 2, -bp / 2, -bp / 2}, {bp / 2, bp / 2, bp / 2}};
     c.CollisionTolerance = 0.1f;

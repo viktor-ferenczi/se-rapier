@@ -772,24 +772,33 @@ pub extern "C" fn HkGroupFilter_GetNewSystemGroup(_f: *mut c_void) -> i32 {
 
 // ---- world ----
 
-/// HkWorld.CInfo is Pack=1; the collision tolerance and solver settings sit at these
-/// offsets.
+/// HkWorld.CInfo is Pack=1; the contact resting velocity, collision tolerance and solver
+/// settings sit at these offsets.
+const CINFO_CONTACT_RESTING_VELOCITY: usize = 16;
 const CINFO_COLLISION_TOLERANCE: usize = 47;
 const CINFO_SOLVER_ITERATIONS: usize = 77;
 const CINFO_SOLVER_MICROSTEPS: usize = 81;
 
 #[no_mangle]
 pub extern "C" fn HkWorld_CreateCInfo(cinfo: *mut c_void, _exit_cb: *mut c_void) -> *mut c_void {
-    let (gravity, iterations, tolerance) = unsafe {
+    let (gravity, iterations, tolerance, resting) = unsafe {
         let g = (cinfo as *const Vector3).read_unaligned();
+        let resting = (cinfo.add(CINFO_CONTACT_RESTING_VELOCITY) as *const f32).read_unaligned();
         let it = (cinfo.add(CINFO_SOLVER_ITERATIONS) as *const i32).read_unaligned();
         let micro = (cinfo.add(CINFO_SOLVER_MICROSTEPS) as *const i32).read_unaligned();
         let tol = (cinfo.add(CINFO_COLLISION_TOLERANCE) as *const f32).read_unaligned();
-        (v3(g), (it.max(1) * micro.max(1)) as usize, tol as f64)
+        (
+            v3(g),
+            (it.max(1) * micro.max(1)) as usize,
+            tol as f64,
+            resting as f64,
+        )
     };
-    eprintln!("[havok-shim] world: gravity {gravity:?}, {iterations} solver iterations");
+    eprintln!(
+        "[havok-shim] world: gravity {gravity:?}, {iterations} solver iterations, contact resting velocity {resting}"
+    );
     Box::into_raw(Box::new(World {
-        backend: Box::new(RapierBackend::new(iterations, gravity)),
+        backend: Box::new(RapierBackend::new(iterations, gravity, resting)),
         contacts: Default::default(),
         bodies: vec![],
         collides_with: [u32::MAX; 32],

@@ -592,6 +592,12 @@ fn kinetic_factor(voxel: bool, speed: f64) -> f64 {
 /// Runs the ABI layer's contact hook from Rapier's narrow phase.
 struct Hooks<'a> {
     hook: &'a dyn ContactHook,
+    /// Havok applies restitution only to contacts approaching faster than this. The game
+    /// sets it to float max, so two moving bodies never bounce off each other (ABI bench
+    /// restitution: 0.03 to 0.09 at any restitution and speed). A body still bounces off
+    /// a fixed one through Havok's continuous collision response, which the shim leaves to
+    /// Rapier's restitution.
+    resting_velocity: f64,
     info: &'a HashMap<ColliderHandle, ColliderInfo>,
     /// The face normal each box-box collider pair touched along most recently
     faces: std::cell::RefCell<&'a mut HashMap<(ColliderHandle, ColliderHandle), V3>>,
@@ -632,6 +638,12 @@ impl PhysicsHooks for Hooks<'_> {
         };
         let (rb1, rb2) = (ctx.rigid_body1, ctx.rigid_body2);
         let (collider1, collider2) = (ctx.collider1, ctx.collider2);
+        let bodies = ctx.bodies;
+        let moving = |rb: Option<RigidBodyHandle>| {
+            rb.and_then(|h| bodies.get(h))
+                .is_some_and(|b| b.is_dynamic())
+        };
+        let both_moving = moving(rb1) && moving(rb2);
         let Some(m) = ctx.rigid_mut() else {
             return;
         };
@@ -696,7 +708,12 @@ impl PhysicsHooks for Hooks<'_> {
         } else {
             mat.friction * grid_friction()
         };
-        *m.restitution = mat.restitution;
+        let approach = points.iter().map(|p| -p.sep_vel).fold(0.0, f64::max);
+        *m.restitution = if both_moving && approach < self.resting_velocity {
+            0.0
+        } else {
+            mat.restitution
+        };
         if mat.dominance != 0 {
             *m.relative_dominance = mat.dominance;
         }
@@ -744,17 +761,21 @@ pub struct RapierBackend {
     colliders: HashMap<ColliderHandle, ColliderInfo>,
     faces: HashMap<(ColliderHandle, ColliderHandle), V3>,
     next: u64,
+    resting_velocity: f64,
 }
 
 impl RapierBackend {
     /// `gravity` is the world's global gravity; SE leaves it at zero and gives every
     /// body its own gravity action instead.
-    pub fn new(iterations: usize, gravity: V3) -> Self {
+    /// `resting_velocity`: Havok's contact resting velocity (HkWorld.CInfo), see
+    /// `Hooks::resting_velocity`
+    pub fn new(iterations: usize, gravity: V3, resting_velocity: f64) -> Self {
         let mut w = PhysicsWorld::default();
         w.gravity = gravity;
         w.integration_parameters.num_solver_iterations = iterations;
         RapierBackend {
             w,
+            resting_velocity,
             bodies: HashMap::new(),
             joints: HashMap::new(),
             parts: HashMap::new(),
@@ -1138,6 +1159,7 @@ impl Backend for RapierBackend {
         self.w.integration_parameters.dt = dt;
         let hooks = Hooks {
             hook,
+            resting_velocity: self.resting_velocity,
             info: &self.colliders,
             faces: std::cell::RefCell::new(&mut self.faces),
         };

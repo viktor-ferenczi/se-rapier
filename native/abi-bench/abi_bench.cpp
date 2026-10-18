@@ -27,6 +27,9 @@
 //                       limits, braking torque; prints the angle the game reads
 //   wheels              a chassis on four custom wheel constraints: settle, drive, coast,
 //                       brake, steer; prints the chassis motion and the suspension
+//   restitution         small block boxes meeting head on, and hitting a fixed large block,
+//                       at speeds from 0.5 to 20 m/s and restitutions 0 to 1, no gravity;
+//                       prints the effective restitution (separation / approach speed)
 //   masschanger         a box with HkMassChangerUtil (MyCharacter's: the other body's inverse
 //                       mass zeroed for layer 16) runs into a box on layer 16, and into one
 //                       on layer 15; prints their velocities after
@@ -851,6 +854,65 @@ static void phantom(void *queue, void *pool)
     }
 }
 
+// ---- restitution (scene restitution)
+
+// No gravity, no friction effects: pairs of 20 kg small block boxes, A moving at v into
+// B at rest, both with restitution e (Havok combines the two as their geometric mean);
+// and A moving into a fixed large block. Each case runs at four hit phases (A starts a
+// quarter step's travel further back each time) and prints the mean and the spread; the
+// cases sit 6 m apart.
+static void restitution(void *queue, void *pool)
+{
+    Scene s;
+    WorldCInfo ci = game_world_cinfo(v(0, 0, 0));
+    // RESTING=v: the world's contact resting velocity (the game's is float max)
+    if (const char *r = std::getenv("RESTING"))
+        ci.ContactRestingVelocity = float(std::atof(r));
+    s.world = HkWorld_CreateCInfo(&ci, nullptr);
+    HkWorld_MarkForWrite(s.world);
+    HkWorld_RegisterWithJobQueue(s.world, queue);
+    HkGroupFilter_Create(s.world);
+    struct Case {
+        double e, v;
+        bool fixed;
+        int phase;
+        void *a, *b;
+    };
+    std::vector<Case> cases;
+    for (bool fixed : {false, true})
+        for (double e : {0.0, 0.2, 0.4, 0.7, 1.0})
+            for (double sp : {0.5, 1.0, 2.0, 5.0, 10.0, 20.0})
+                for (int ph = 0; ph < 4; ++ph)
+                    cases.push_back({e, sp, fixed, ph, nullptr, nullptr});
+    for (size_t i = 0; i < cases.size(); ++i) {
+        auto &c = cases[i];
+        double z = 6.0 * i;
+        c.a = s.grid(v(-1 - c.phase * c.v / 240, 0, z), 1, 1, 1, S, 20);
+        c.b = c.fixed ? s.grid(v(L / 2 + 0.1, 0, z), 1, 1, 1, L, 0, true) : s.grid(v(0, 0, z), 1, 1, 1, S, 20);
+        for (void *x : {c.a, c.b})
+            HkRigidBody_SetRestitution(x, float(c.e));
+        HkRigidBody_SetLinearVelocity(c.a, v(c.v, 0, 0));
+    }
+    // 2.5 s: the slowest reaches its partner after 1.5 s
+    for (int i = 0; i < 150; ++i)
+        step(s, queue, pool, 1.0 / 60);
+    std::printf("target\te\tv\teffective\tmin\tmax\n");
+    for (size_t i = 0; i < cases.size(); i += 4) {
+        double sum = 0, lo = 1e9, hi = -1e9;
+        for (size_t k = i; k < i + 4; ++k) {
+            auto &c = cases[k];
+            double va = HkRigidBody_GetLinearVelocity(c.a).X;
+            double vb = c.fixed ? 0 : HkRigidBody_GetLinearVelocity(c.b).X;
+            double eff = (vb - va) / c.v;
+            sum += eff;
+            lo = std::min(lo, eff);
+            hi = std::max(hi, eff);
+        }
+        auto &c = cases[i];
+        std::printf("%s\t%.1f\t%.1f\t%.3f\t%.3f\t%.3f\n", c.fixed ? "fixed" : "box", c.e, c.v, sum / 4, lo, hi);
+    }
+}
+
 // ---- mass changer (scene masschanger)
 
 // No gravity. Box A (small block, 20 kg) on the character layer 18 with MyCharacter's mass
@@ -1322,6 +1384,10 @@ int main(int argc, char **argv)
         }
         if (name == "rotor") {
             rotor(queue, pool);
+            continue;
+        }
+        if (name == "restitution") {
+            restitution(queue, pool);
             continue;
         }
         if (name == "masschanger") {
