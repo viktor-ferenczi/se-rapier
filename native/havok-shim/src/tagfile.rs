@@ -568,6 +568,16 @@ pub struct SystemJoint {
     pub b: usize,
     pub fa: (V3, Q),
     pub fb: (V3, Q),
+    /// Ragdoll: twist (min, max), cone max, planes (min, max). Limited hinge: the angle
+    /// (min, max) in the twist slot. Radians; a limit the file leaves out is 0.
+    pub limits: JointLimits,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct JointLimits {
+    pub twist: (f64, f64),
+    pub cone: f64,
+    pub planes: (f64, f64),
 }
 
 pub struct System {
@@ -695,12 +705,35 @@ impl Reader<'_> {
                 } else {
                     continue;
                 };
+                let real = |atom: &str, name: &str| match self.field(data, &["atoms", atom, name]) {
+                    Some(Value::Real(v)) => *v as f64,
+                    _ => 0.0,
+                };
+                let limits = match ty {
+                    JointType::Ragdoll => JointLimits {
+                        twist: (
+                            real("twistLimit", "minAngle"),
+                            real("twistLimit", "maxAngle"),
+                        ),
+                        cone: real("coneLimit", "maxAngle"),
+                        planes: (
+                            real("planesLimit", "minAngle"),
+                            real("planesLimit", "maxAngle"),
+                        ),
+                    },
+                    JointType::LimitedHinge => JointLimits {
+                        twist: (real("angLimit", "minAngle"), real("angLimit", "maxAngle")),
+                        ..Default::default()
+                    },
+                    JointType::Hinge => JointLimits::default(),
+                };
                 joints.push(SystemJoint {
                     ty,
                     a,
                     b,
                     fa: transform(self.field(data, &["atoms", "transforms", "transformA"])),
                     fb: transform(self.field(data, &["atoms", "transforms", "transformB"])),
+                    limits,
                 });
             }
             return Ok(System {
@@ -798,6 +831,25 @@ mod tests {
             .filter(|j| matches!(j.ty, JointType::Ragdoll))
             .count();
         assert_eq!(ragdolls, 8);
+        // The first ragdoll joint (the spine): twist +-10 degrees, a 40 degree cone and
+        // planes up to 40 degrees on one side
+        let j = sys
+            .joints
+            .iter()
+            .find(|j| matches!(j.ty, JointType::Ragdoll))
+            .unwrap();
+        assert!((j.limits.twist.1 - 0.1745).abs() < 1e-3, "{:?}", j.limits);
+        assert!((j.limits.cone - 0.6981).abs() < 1e-3, "{:?}", j.limits);
+        let knee = sys
+            .joints
+            .iter()
+            .find(|j| matches!(j.ty, JointType::LimitedHinge))
+            .unwrap();
+        assert!(
+            knee.limits.twist.0 < 0.0 && knee.limits.twist.1 > 0.0,
+            "{:?}",
+            knee.limits
+        );
     }
 
     /// Shape types per file against the Havok oracle output of spike 3 (havok.jsonl),

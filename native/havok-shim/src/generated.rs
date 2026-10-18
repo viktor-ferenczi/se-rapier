@@ -767,11 +767,6 @@ pub extern "C" fn HkConvexShape_SetConvexRadius(_instance: *mut c_void, _value: 
     stub("HkConvexShape_SetConvexRadius");
 }
 #[no_mangle]
-pub extern "C" fn HkConvexShape_GetDefaultConvexRadius() -> f32 {
-    stub("HkConvexShape_GetDefaultConvexRadius");
-    unsafe { std::mem::zeroed() }
-}
-#[no_mangle]
 pub extern "C" fn HkConvexTransformShape_GetChildShape(_instance: *mut c_void) -> *mut c_void {
     stub("HkConvexTransformShape_GetChildShape");
     unsafe { std::mem::zeroed() }
@@ -895,14 +890,6 @@ pub extern "C" fn HkEasePenetrationAction_SetInitialAllowedPenetrationDepthMulti
     stub("HkEasePenetrationAction_SetInitialAllowedPenetrationDepthMultiplier");
 }
 #[no_mangle]
-pub extern "C" fn HKEntity_AddEntityListener(_instance: *mut c_void, _listener: *mut c_void) {
-    stub("HKEntity_AddEntityListener");
-}
-#[no_mangle]
-pub extern "C" fn HKEntity_RemoveEntityListener(_instance: *mut c_void, _listener: *mut c_void) {
-    stub("HKEntity_RemoveEntityListener");
-}
-#[no_mangle]
 pub extern "C" fn HkEntity_IsFixed(_instance: *mut c_void) -> i32 {
     stub("HkEntity_IsFixed");
     unsafe { std::mem::zeroed() }
@@ -924,21 +911,6 @@ pub extern "C" fn HkRigidBody_SetRotation(_instance: *mut c_void, _value: Quater
 #[no_mangle]
 pub extern "C" fn HkRigidBody_SetPosition(_instance: *mut c_void, _value: Vector3) {
     stub("HkRigidBody_SetPosition");
-}
-#[no_mangle]
-pub extern "C" fn HkEntityListener_Create(
-    _onAdd: *mut c_void,
-    _onRemove: *mut c_void,
-    _onDelete: *mut c_void,
-    _onShapeChange: *mut c_void,
-    _onMotionTypeChange: *mut c_void,
-) -> *mut c_void {
-    stub("HkEntityListener_Create");
-    placeholder("HkEntityListener_Create")
-}
-#[no_mangle]
-pub extern "C" fn HkEntityListener_Release(_entityListener: *mut c_void) {
-    stub("HkEntityListener_Release");
 }
 #[no_mangle]
 pub extern "C" fn HkFixedConstraintData_SetInWorldSpace(
@@ -1401,13 +1373,6 @@ pub extern "C" fn HkRagdollConstraintData_GetMaxFrictionTorque(_instance: *mut c
     unsafe { std::mem::zeroed() }
 }
 #[no_mangle]
-pub extern "C" fn HkRagdollConstraintData_SetMaxFrictionTorque(
-    _instance: *mut c_void,
-    _value: f32,
-) {
-    stub("HkRagdollConstraintData_SetMaxFrictionTorque");
-}
-#[no_mangle]
 pub extern "C" fn HkRagdollConstraintData_SetInBodySpaceInternal(
     _instance: *mut c_void,
     _pivotA: Vector3,
@@ -1469,11 +1434,6 @@ pub extern "C" fn HkRigidBody_PredictRigidBodyMatrix(
 #[no_mangle]
 pub extern "C" fn HkRigidBody_SetMarkedForVelocityRecompute(_instance: *mut c_void, _value: u8) {
     stub("HkRigidBody_SetMarkedForVelocityRecompute");
-}
-#[no_mangle]
-pub extern "C" fn HkRigidBody_GetMotion(_instance: *mut c_void) -> *mut c_void {
-    stub("HkRigidBody_GetMotion");
-    unsafe { std::mem::zeroed() }
 }
 #[no_mangle]
 pub extern "C" fn HkRigidBody_SetInverseInertiaTensor(_instance: *mut c_void, _value: Matrix) {
@@ -2328,14 +2288,6 @@ pub extern "C" fn HkWorld_AddPhantom(_world: *mut c_void, _phantom: *mut c_void)
 #[no_mangle]
 pub extern "C" fn HkWorld_RemovePhantom(_world: *mut c_void, _phantom: *mut c_void) {
     stub("HkWorld_RemovePhantom");
-}
-#[no_mangle]
-pub extern "C" fn HkWorld_AddPhysicsSystem(_world: *mut c_void, _system: *mut c_void) {
-    stub("HkWorld_AddPhysicsSystem");
-}
-#[no_mangle]
-pub extern "C" fn HkWorld_RemovePhysicsSystem(_world: *mut c_void, _system: *mut c_void) {
-    stub("HkWorld_RemovePhysicsSystem");
 }
 #[no_mangle]
 pub extern "C" fn HkWorld_CastShapeReturnContact(

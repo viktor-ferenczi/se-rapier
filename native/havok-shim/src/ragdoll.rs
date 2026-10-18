@@ -30,6 +30,7 @@ const LIMITED_HINGE: i32 = 2;
 
 struct PhysicsSystem {
     name: CString,
+    bodies: Vec<*mut c_void>,
     constraints: Vec<ConstraintInfo>,
     active: bool,
 }
@@ -93,8 +94,18 @@ pub extern "C" fn HkPhysicsSystem_InitFromData(
         .iter()
         .map(|j| {
             let ragdoll = matches!(j.ty, JointType::Ragdoll);
-            let (constraint, data) =
-                crate::constraints::system_joint(bodies[j.a], bodies[j.b], ragdoll, j.fa, j.fb);
+            let limits = match j.ty {
+                JointType::Hinge => None,
+                _ => Some(j.limits),
+            };
+            let (constraint, data) = crate::constraints::system_joint(
+                bodies[j.a],
+                bodies[j.b],
+                ragdoll,
+                limits,
+                j.fa,
+                j.fb,
+            );
             ConstraintInfo {
                 constraint,
                 data,
@@ -108,6 +119,7 @@ pub extern "C" fn HkPhysicsSystem_InitFromData(
         .collect();
     let system = Box::into_raw(Box::new(PhysicsSystem {
         name: CString::new(sys.name.clone()).unwrap_or_default(),
+        bodies: bodies.clone(),
         constraints,
         active: true,
     }));
@@ -149,3 +161,30 @@ pub extern "C" fn HkPhysicsSystem_RecreateConstraints(_s: *mut c_void) {}
 
 #[no_mangle]
 pub extern "C" fn HkPhysicsSystem_Release(_s: *mut c_void) {}
+
+/// HkWorld.AddRagdoll: the system's bodies, then its constraints
+#[no_mangle]
+pub extern "C" fn HkWorld_AddPhysicsSystem(w: *mut c_void, s: *mut c_void) {
+    let Some(s) = (unsafe { system(s) }) else {
+        return;
+    };
+    for &b in &s.bodies {
+        crate::world::HkWorld_AddEntity(w, b);
+    }
+    for c in s.constraints.clone() {
+        crate::constraints::HkWorld_AddConstraint(w, c.constraint);
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn HkWorld_RemovePhysicsSystem(w: *mut c_void, s: *mut c_void) {
+    let Some(s) = (unsafe { system(s) }) else {
+        return;
+    };
+    for c in s.constraints.clone() {
+        crate::constraints::HkWorld_RemoveConstraint(w, c.constraint);
+    }
+    for &b in &s.bodies {
+        crate::world::HkWorld_RemoveEntity(w, b);
+    }
+}

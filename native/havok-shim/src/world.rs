@@ -145,6 +145,8 @@ pub struct Body {
     pub immovable_layers: u32,
     /// HkEntity properties (key, value)
     properties: Vec<(i32, f32)>,
+    /// Entity listeners (HkEntityListener): told when the body enters and leaves a world
+    entity_listeners: Vec<*mut EntityListener>,
     /// Activation listeners (HkActivationListener)
     activation: Vec<*mut c_void>,
     /// Character construction info (HkCharacterRigidBodyCinfo)
@@ -199,6 +201,7 @@ impl Body {
             wheel: false,
             immovable_layers: 0,
             properties: vec![],
+            entity_listeners: vec![],
             activation: vec![],
             char_max_slope: std::f32::consts::FRAC_PI_3,
             char_up: V3::Y,
@@ -847,6 +850,9 @@ pub extern "C" fn HkWorld_AddEntity(w: *mut c_void, e: *mut c_void) {
     wd.bodies.push(e as *mut Body);
     b.sync_mem();
     crate::constraints::reattach(wd, e);
+    let listeners = b.entity_listeners.clone();
+    drop(_g);
+    notify_entity(e, &listeners, true);
 }
 
 pub fn pose(e: *mut c_void) -> (V3, Q) {
@@ -872,6 +878,8 @@ pub extern "C" fn HkWorld_RemoveEntity(w: *mut c_void, e: *mut c_void) {
     };
     crate::contacts::end_collisions(pairs);
     fire_phantoms(phantoms);
+    let listeners = unsafe { body(e).entity_listeners.clone() };
+    notify_entity(e, &listeners, false);
 }
 
 #[no_mangle]
@@ -1721,6 +1729,63 @@ pub extern "C" fn HkEntity_SetQuality(e: *mut c_void, quality: i32) {
 pub extern "C" fn HkEntity_GetQuality(e: *mut c_void) -> i32 {
     let _g = lock();
     unsafe { body(e).quality }
+}
+
+/// HkEntityListener: the game's callbacks (listener, entity). HkRagdoll counts its bodies
+/// into the world with them.
+pub struct EntityListener {
+    on_add: Option<extern "C" fn(*mut c_void, *mut c_void)>,
+    on_remove: Option<extern "C" fn(*mut c_void, *mut c_void)>,
+}
+
+fn notify_entity(e: *mut c_void, listeners: &[*mut EntityListener], added: bool) {
+    for &l in listeners {
+        let ll = unsafe { &*l };
+        if let Some(cb) = if added { ll.on_add } else { ll.on_remove } {
+            cb(l as *mut c_void, e);
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn HkEntityListener_Create(
+    on_add: Option<extern "C" fn(*mut c_void, *mut c_void)>,
+    on_remove: Option<extern "C" fn(*mut c_void, *mut c_void)>,
+    _on_delete: *mut c_void,
+    _on_shape_change: *mut c_void,
+    _on_motion_type_change: *mut c_void,
+) -> *mut c_void {
+    Box::into_raw(Box::new(EntityListener { on_add, on_remove })) as *mut c_void
+}
+
+/// HkEntity removes its listener before the listener is released
+#[no_mangle]
+pub extern "C" fn HkEntityListener_Release(l: *mut c_void) {
+    if !l.is_null() {
+        drop(unsafe { Box::from_raw(l as *mut EntityListener) });
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn HKEntity_AddEntityListener(e: *mut c_void, l: *mut c_void) {
+    let _g = lock();
+    unsafe { body(e).entity_listeners.push(l as *mut EntityListener) };
+}
+
+#[no_mangle]
+pub extern "C" fn HKEntity_RemoveEntityListener(e: *mut c_void, l: *mut c_void) {
+    let _g = lock();
+    unsafe {
+        body(e)
+            .entity_listeners
+            .retain(|&x| x != l as *mut EntityListener)
+    };
+}
+
+/// The game sets the deactivation class on the motion it gets here; the body stands in
+#[no_mangle]
+pub extern "C" fn HkRigidBody_GetMotion(e: *mut c_void) -> *mut c_void {
+    e
 }
 
 /// The property Havok's mass changer util needs on its body (ABI bench masschanger)

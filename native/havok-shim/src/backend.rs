@@ -162,8 +162,16 @@ pub struct RayHit {
 #[derive(Clone, Copy, Debug)]
 pub enum JointKind {
     Fixed,
-    /// Ball socket: the frames' origins meet, rotation is free
-    Ball,
+    /// Havok's ragdoll joint: a ball socket whose frames have the twist axis as X and the
+    /// planes axis as Y. Rapier limits each angular axis on its own, so the cone becomes
+    /// +-cone about Y and Z, and the planes limit narrows Z: an approximation of Havok's
+    /// cone. Friction is a velocity motor to 0 on the three axes.
+    Ragdoll {
+        twist: (f64, f64),
+        cone: f64,
+        planes: (f64, f64),
+        friction: f64,
+    },
     /// Hinge: free about the frames' X axis
     Hinge {
         /// Velocity motor (rad/s, max torque)
@@ -817,6 +825,35 @@ impl RapierBackend {
             }
             return b.build();
         }
+        if let JointKind::Ragdoll {
+            twist,
+            cone,
+            planes,
+            friction,
+        } = j.kind
+        {
+            let mut b = GenericJointBuilder::new(JointAxesMask::LOCKED_SPHERICAL_AXES)
+                .local_frame1(Pose::from_parts(j.f1.0, j.f1.1))
+                .local_frame2(Pose::from_parts(j.f2.0, j.f2.1));
+            if twist.0 < twist.1 {
+                b = b.limits(JointAxis::AngX, [twist.0, twist.1]);
+            }
+            if cone > 0.0 {
+                let z = (planes.0.max(-cone), planes.1.min(cone));
+                b = b.limits(JointAxis::AngY, [-cone, cone]).limits(
+                    JointAxis::AngZ,
+                    if z.0 < z.1 { [z.0, z.1] } else { [-cone, cone] },
+                );
+            }
+            if friction > 0.0 {
+                for axis in [JointAxis::AngX, JointAxis::AngY, JointAxis::AngZ] {
+                    b = b
+                        .motor_velocity(axis, 0.0, MOTOR_GAIN)
+                        .motor_max_force(axis, friction);
+                }
+            }
+            return b.build();
+        }
         if let JointKind::Prismatic { limits } = j.kind {
             let mut b = GenericJointBuilder::new(JointAxesMask::LOCKED_PRISMATIC_AXES)
                 .local_frame1(Pose::from_parts(j.f1.0, j.f1.1))
@@ -831,7 +868,6 @@ impl RapierBackend {
         }
         let (axes, motor, limit) = match j.kind {
             JointKind::Fixed => (JointAxesMask::LOCKED_FIXED_AXES, None, None),
-            JointKind::Ball => (JointAxesMask::LOCKED_SPHERICAL_AXES, None, None),
             JointKind::Hinge {
                 motor,
                 friction,
@@ -841,7 +877,9 @@ impl RapierBackend {
                 motor.or(friction.map(|f| (0.0, f))),
                 limit,
             ),
-            JointKind::Wheel { .. } | JointKind::Prismatic { .. } => unreachable!(),
+            JointKind::Wheel { .. } | JointKind::Prismatic { .. } | JointKind::Ragdoll { .. } => {
+                unreachable!()
+            }
         };
         let (f1, f2) = if j.kind.b_first() {
             (j.f2, j.f1)

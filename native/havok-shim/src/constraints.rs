@@ -14,8 +14,12 @@ const MAGIC: u64 = 0x4b43_4f4e_5354_5231;
 
 pub enum DataKind {
     Fixed,
-    /// Ragdoll joints: a ball socket (the cone and twist limits aren't simulated yet)
-    Ragdoll,
+    /// Ragdoll joints: a ball socket with twist, cone and planes limits and friction
+    Ragdoll {
+        limits: crate::tagfile::JointLimits,
+        /// HkRagdollConstraintData.MaxFrictionTorque (MyPhysicsBody sets 3 N m)
+        friction: f64,
+    },
     /// HkLimitedHingeConstraintData (rotors, hinge blocks) and HkHingeConstraintData
     /// (connectors): free about the frames' X axis
     Hinge(Hinge),
@@ -339,8 +343,13 @@ fn desc(c: &mut Constraint, d: &Data) -> JointDesc {
                 softness: None,
             }
         }
-        DataKind::Ragdoll => JointDesc {
-            kind: JointKind::Ball,
+        DataKind::Ragdoll { limits, friction } => JointDesc {
+            kind: JointKind::Ragdoll {
+                twist: limits.twist,
+                cone: limits.cone,
+                planes: limits.planes,
+                friction: *friction,
+            },
             ..fixed_desc(d)
         },
         DataKind::Fixed => fixed_desc(d),
@@ -426,13 +435,17 @@ pub fn system_joint(
     a: *mut c_void,
     b: *mut c_void,
     ragdoll: bool,
+    limits: Option<crate::tagfile::JointLimits>,
     fa: (V3, Q),
     fb: (V3, Q),
 ) -> (*mut c_void, *mut c_void) {
-    let d = new_data(if ragdoll {
-        DataKind::Ragdoll
-    } else {
-        DataKind::Hinge(Hinge::new(NO_LIMITS))
+    let d = new_data(match (ragdoll, limits) {
+        (true, l) => DataKind::Ragdoll {
+            limits: l.unwrap_or_default(),
+            friction: 0.0,
+        },
+        (false, Some(l)) => DataKind::Hinge(Hinge::new(l.twist)),
+        (false, None) => DataKind::Hinge(Hinge::new(NO_LIMITS)),
     });
     if let Some(dd) = unsafe { data(d) } {
         (dd.f1, dd.f2) = (fa, fb);
@@ -1311,4 +1324,17 @@ pub extern "C" fn HkConstraint_FindConnectedConstraints(
     if let Some(read) = reader {
         read(found.as_ptr() as *mut c_void, found.len() as i32, user);
     }
+}
+
+#[no_mangle]
+pub extern "C" fn HkRagdollConstraintData_SetMaxFrictionTorque(d: *mut c_void, torque: f32) {
+    let _g = lock();
+    if let Some(Data {
+        kind: DataKind::Ragdoll { friction, .. },
+        ..
+    }) = unsafe { data(d) }
+    {
+        *friction = torque as f64;
+    }
+    refresh(d);
 }
