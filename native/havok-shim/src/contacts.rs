@@ -454,8 +454,8 @@ fn collision_mass(b: &Body) -> f64 {
 /// what it hit while the game deforms it. Rapier can't clip, so when the impulse this
 /// step's contact would need (stopping the approach, with restitution, spread over the
 /// touching points as in `PairContacts::impulse`) goes over the limit, the pair's
-/// contacts are dropped for the step and the limit's worth of impulse is applied after
-/// it instead (`take_caps`). Only the first step of an impact is capped: capping every
+/// contacts are dropped for the step and the limit's worth of impulse (never more than
+/// the approach needs) is applied after it instead (`take_caps`). Only the first step of an impact is capped: capping every
 /// step let the grid sink into what it hit, and the impulses that pushed it back out
 /// broke it further. HAVOK_SHIM_BREAK_CAP=0 turns the cap off, 1 caps every step.
 fn cap_impulse(pair: &mut Pair, m: &ManifoldView, step: u64) {
@@ -465,7 +465,23 @@ fn cap_impulse(pair: &mut Pair, m: &ManifoldView, step: u64) {
     if break_cap() == 2 && pair.capped_before {
         return;
     }
-    let approach = m.points.iter().map(|p| -p.sep_vel).fold(0.0, f64::max);
+    // The bodies' approach: their fastest point's, but no faster than their centers close
+    // in. A big, slowly turning grid's far corner moves much faster than the grid, and
+    // capping on it threw an 800 t grid resting in the terrain at up to 70 m/s (its
+    // damage kept making new pairs, each capped once).
+    let (va, vb) = unsafe {
+        (
+            (*(m.a as *const Body)).lin_vel,
+            (*(m.b as *const Body)).lin_vel,
+        )
+    };
+    let closing = -(va - vb).dot(m.normal);
+    let approach = m
+        .points
+        .iter()
+        .map(|p| -p.sep_vel)
+        .fold(0.0, f64::max)
+        .min(closing);
     if approach <= 0.0 {
         return;
     }
@@ -484,7 +500,10 @@ fn cap_impulse(pair: &mut Pair, m: &ManifoldView, step: u64) {
     let at = m.points.iter().map(|p| p.pos).sum::<V3>() / m.points.len().max(1) as f64;
     pair.capped_step = step;
     pair.capped_before = true;
-    pair.cap = (pair.props.max_impulse as f64 * n as f64, at);
+    // Never more than stopping the approach takes: a contact the break-off logic breaks
+    // (`break_now`) may need far less than the limit
+    let limit = (pair.props.max_impulse as f64).min(per_point);
+    pair.cap = (limit * n as f64, at);
     pair.impulse = per_point;
 }
 
