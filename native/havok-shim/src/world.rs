@@ -4,11 +4,51 @@
 use crate::abi::*;
 use crate::backend::{Backend, BodyDesc, Motion, RapierBackend, Q, V3};
 use crate::shapes::{decompose, flatten, q, to_v3, v3, Shape};
+use crate::voxels::{ugrid, Cell};
+use std::collections::{HashMap, HashSet};
 use std::ffi::{c_char, c_void, CString};
 use std::sync::Mutex;
 
-/// One lock for all engine state. Callbacks into managed code run after releasing it.
+/// One lock for all engine state. Callbacks into managed code run after releasing it,
+/// except the contact callbacks for new contact points, which run inside the step (their
+/// friction and restitution changes must reach the solver). The step's thread holds BIG
+/// then, so `lock()` gives it nothing to take, and calls that would change the backend
+/// are queued until the step ends (`defer_in_step!`).
 pub static BIG: Mutex<()> = Mutex::new(());
+
+thread_local! {
+    static IN_STEP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A call queued inside the step; only the step's thread queues and runs them.
+struct Deferred(Box<dyn FnOnce()>);
+unsafe impl Send for Deferred {}
+
+// A static, not a thread local: thread locals with destructors need glibc 2.34.
+static DEFERRED: Mutex<Vec<Deferred>> = Mutex::new(Vec::new());
+
+pub fn in_step() -> bool {
+    IN_STEP.with(|s| s.get())
+}
+
+pub fn defer(f: impl FnOnce() + 'static) {
+    DEFERRED.lock().unwrap().push(Deferred(Box::new(f)));
+}
+
+fn run_deferred() {
+    loop {
+        let calls = std::mem::take(&mut *DEFERRED.lock().unwrap());
+        if calls.is_empty() {
+            return;
+        }
+        calls.into_iter().for_each(|f| (f.0)());
+    }
+}
+
+/// BIG, or nothing when this thread is inside the step and holds it already
+pub fn lock() -> Option<std::sync::MutexGuard<'static, ()>> {
+    (!in_step()).then(|| BIG.lock().unwrap())
+}
 
 // ---- memory the managed side reads directly (HkEntity_GetFieldOffsets) ----
 
@@ -48,30 +88,70 @@ static INACTIVE: Island = Island { state: 0 };
 const MT_DYNAMIC: u8 = 1;
 const MT_KEYFRAMED: u8 = 4;
 const MT_FIXED: u8 = 5;
-const MT_CHARACTER: u8 = 7;
+pub const MT_CHARACTER: u8 = 7;
+
+/// Steps between the checks for bodies lost inside voxel terrain
+const LOST_CHECK_STEPS: u64 = 30;
+
+// HkCollidableQualityType
+const QUALITY_MOVING: i32 = 4;
+const QUALITY_BULLET: i32 = 6;
+
+/// Havok's continuous collision covers the moving, critical and bullet qualities
+fn ccd(quality: i32) -> bool {
+    (QUALITY_MOVING..=QUALITY_BULLET).contains(&quality)
+}
 
 #[repr(C)]
 pub struct Body {
     mem: EntityMem,
     pub world: *mut World,
     pub backend_id: Option<u64>,
-    shape: *mut Shape,
-    motion_type: u8,
-    pos: V3,
-    rot: Q,
-    lin_vel: V3,
-    ang_vel: V3,
-    mass: f64,
+    pub shape: *mut Shape,
+    pub motion_type: u8,
+    pub pos: V3,
+    pub rot: Q,
+    pub lin_vel: V3,
+    pub ang_vel: V3,
+    pub mass: f64,
     com: V3,
     inertia: V3,
     linear_damping: f64,
     angular_damping: f64,
-    max_linear_velocity: f32,
+    pub(crate) max_linear_velocity: f32,
     max_angular_velocity: f32,
-    friction: f64,
-    restitution: f64,
-    filter_info: u32,
+    pub friction: f64,
+    pub restitution: f64,
+    pub filter_info: u32,
+    quality: i32,
     gravity: *mut GravityAction,
+    /// Voxel bodies: the collider of each non-empty cell
+    voxel_parts: HashMap<Cell, u64>,
+    /// Contact and sound listeners (contacts.rs)
+    pub listeners: Vec<*mut c_void>,
+    /// Steps between end-of-step contact point events; u16::MAX for none
+    pub cp_delay: u16,
+    /// Break-off impulse limit, if the break-off util marked the body breakable
+    pub breakable: Option<f32>,
+    /// Name from a loaded physics system (ragdoll bodies)
+    name: Option<std::ffi::CString>,
+    /// HkRigidBody.EnableDeactivation: may it sleep
+    can_sleep: bool,
+    /// Logged as lost inside voxel terrain
+    lost: bool,
+    /// A wheel (HkWheelResponseModifierUtil_Create): see `Material::wheel`
+    pub wheel: bool,
+    /// HkMassChangerUtil: the layers whose bodies this one can't move in contacts
+    pub immovable_layers: u32,
+    /// HkEntity properties (key, value)
+    properties: Vec<(i32, f32)>,
+    /// Entity listeners (HkEntityListener): told when the body enters and leaves a world
+    entity_listeners: Vec<*mut EntityListener>,
+    /// Activation listeners (HkActivationListener)
+    activation: Vec<*mut c_void>,
+    /// Character construction info (HkCharacterRigidBodyCinfo)
+    pub char_max_slope: f32,
+    pub char_up: V3,
 }
 
 impl Body {
@@ -109,14 +189,52 @@ impl Body {
             friction: 0.5,
             restitution: 0.4,
             filter_info: 0,
+            quality: QUALITY_MOVING,
             gravity: std::ptr::null_mut(),
+            voxel_parts: HashMap::new(),
+            listeners: vec![],
+            cp_delay: u16::MAX,
+            breakable: None,
+            name: None,
+            can_sleep: true,
+            lost: false,
+            wheel: false,
+            immovable_layers: 0,
+            properties: vec![],
+            entity_listeners: vec![],
+            activation: vec![],
+            char_max_slope: std::f32::consts::FRAC_PI_3,
+            char_up: V3::Y,
         }
+    }
+
+    /// The layers this body can't move: a mass changer acts only on a body that has
+    /// property 255, as MyFloatingObject and MyCharacter set before they create one
+    pub fn immovable(&self) -> u32 {
+        if self.properties.iter().any(|p| p.0 == MASS_CHANGER_PROPERTY) {
+            self.immovable_layers
+        } else {
+            0
+        }
+    }
+
+    pub fn is_dynamic_or_character(&self) -> bool {
+        matches!(self.motion(), Motion::Dynamic | Motion::Character)
+    }
+
+    pub fn is_fixed(&self) -> bool {
+        self.motion_type == MT_FIXED
+    }
+
+    pub fn center_of_mass_world(&self) -> V3 {
+        self.pos + self.rot * self.com
     }
 
     fn motion(&self) -> Motion {
         match self.motion_type {
             MT_FIXED => Motion::Fixed,
-            MT_KEYFRAMED | MT_CHARACTER => Motion::Keyframed,
+            MT_KEYFRAMED => Motion::Keyframed,
+            MT_CHARACTER => Motion::Character,
             _ => Motion::Dynamic,
         }
     }
@@ -158,6 +276,11 @@ impl Body {
     }
 }
 
+/// The transform HavokWrapper reads (hkTransform layout)
+pub fn mem_transform(b: &Body) -> [f32; 16] {
+    b.mem.transform
+}
+
 pub unsafe fn body<'a>(p: *mut c_void) -> &'a mut Body {
     &mut *(p as *mut Body)
 }
@@ -169,13 +292,97 @@ pub struct GravityAction {
 
 pub struct World {
     pub backend: Box<dyn Backend>,
+    pub contacts: crate::contacts::Contacts,
     bodies: Vec<*mut Body>,
     /// collides_with[layer] = bit mask of the layers it collides with (HkGroupFilter)
     collides_with: [u32; 32],
     gravity: V3,
+    /// Overlaps after the last step: (phantom shape, its body, the other body, the shape
+    /// key of the other body's child)
+    phantoms: HashSet<(u64, u64, u64, u32)>,
+    /// Havok's collision tolerance (HkWorld.CInfo): IsPenetratingShapeShape counts shapes
+    /// closer than this
+    pub tolerance: f64,
 }
 
 unsafe impl Send for World {}
+
+/// A phantom's enter or leave: (phantom shape, the other body, enter)
+type PhantomEvent = (u64, u64, bool);
+
+impl World {
+    /// Whether the group filter lets bodies on these layers collide
+    pub fn layers_collide(&self, a: u32, b: u32) -> bool {
+        self.collides_with[(a & 0x1f) as usize] >> (b & 0x1f) & 1 != 0
+    }
+
+    /// The phantoms' enters and leaves since the last step. Havok's bounding volume
+    /// agent reports overlaps its group filter allows, system groups included, one for
+    /// each child of a container (a grid's block, a voxel cell), and only processes a pair
+    /// while one of its bodies is awake: a fixed phantom moved onto a sleeping body reports
+    /// nothing until that body wakes.
+    fn phantom_events(&mut self) -> Vec<PhantomEvent> {
+        let mut found = vec![];
+        self.backend.overlaps(&mut found);
+        let now: HashSet<_> = found
+            .into_iter()
+            .filter(|&(_, a, b, _)| unsafe {
+                let (a, b) = (&*(a as *const Body), &*(b as *const Body));
+                crate::queries::collides(self, a.filter_info, b.filter_info)
+            })
+            .collect();
+        let awake = |b: u64| {
+            let b = unsafe { &*(b as *const Body) };
+            b.motion() != Motion::Fixed && b.backend_id.is_some_and(|id| !self.backend.sleeping(id))
+        };
+        let mut events = vec![];
+        let mut next = HashSet::new();
+        for &t in self.phantoms.union(&now) {
+            let (p, a, o, _) = t;
+            let (was, is) = (self.phantoms.contains(&t), now.contains(&t));
+            let changed = was != is && (awake(a) || awake(o));
+            if was != is && debug() {
+                eprintln!(
+                    "[havok-shim] phantom {p:x}: {o:x} {is} awake {} {}",
+                    awake(a),
+                    awake(o)
+                );
+            }
+            if changed {
+                events.push((p, o, is));
+            }
+            // An unprocessed pair keeps its old state
+            if if changed { is } else { was } {
+                next.insert(t);
+            }
+        }
+        self.phantoms = next;
+        events
+    }
+
+    /// Leaves for the overlaps of a body leaving the world, as Havok's agent removal
+    fn end_phantoms_of(&mut self, b: u64) -> Vec<PhantomEvent> {
+        let (gone, kept) = self
+            .phantoms
+            .drain()
+            .partition::<Vec<_>, _>(|&(_, a, o, _)| a == b || o == b);
+        self.phantoms = kept.into_iter().collect();
+        gone.into_iter().map(|(p, _, o, _)| (p, o, false)).collect()
+    }
+}
+
+/// Calls the game's phantom handlers, outside the lock
+fn fire_phantoms(events: Vec<PhantomEvent>) {
+    for (p, other, enter) in events {
+        if let Some(cb) = crate::shapes::phantom_handler(p as *mut Shape, enter) {
+            cb(p as *mut c_void, other as *mut c_void);
+        }
+    }
+}
+
+pub unsafe fn world_of<'a>(p: *mut c_void) -> &'a mut World {
+    world(p)
+}
 
 unsafe fn world<'a>(p: *mut c_void) -> &'a mut World {
     &mut *(p as *mut World)
@@ -205,9 +412,16 @@ impl World {
             restitution: b.restitution,
             layer: l,
             layer_mask: self.collides_with[l as usize],
+            ccd: ccd(b.quality),
+            user: b as *mut Body as u64,
+            can_sleep: b.can_sleep,
             prims,
         };
         b.backend_id = Some(self.backend.add_body(&desc));
+        if let Some(g) = unsafe { ugrid(b.shape as *mut c_void) } {
+            let cells: Vec<Cell> = g.lock().unwrap().cells.keys().copied().collect();
+            self.sync_cells(b, &cells);
+        }
         if debug() {
             eprintln!(
                 "[havok-shim] body {:p}: motion {} mass {:.0} prims {} layer {} at {:?}",
@@ -223,12 +437,164 @@ impl World {
 
     fn remove(&mut self, b: &mut Body) {
         if let Some(id) = b.backend_id.take() {
+            for (_, part) in b.voxel_parts.drain() {
+                self.backend.remove_part(part);
+            }
             self.backend.remove_body(id);
+        }
+    }
+
+    /// Brings the colliders of a voxel body's `cells` in line with its uniform grid.
+    fn sync_cells(&mut self, b: &mut Body, cells: &[Cell]) {
+        let (Some(id), Some(g)) = (b.backend_id, unsafe { ugrid(b.shape as *mut c_void) }) else {
+            return;
+        };
+        let g = g.lock().unwrap();
+        trace(
+            "sync_cells",
+            format_args!("{:p} {}", b as *const Body, cells.len()),
+        );
+        for c in cells {
+            if let Some(part) = b.voxel_parts.remove(c) {
+                self.backend.remove_part(part);
+            }
+            let child = g.cells.get(c).copied().unwrap_or(0) as *mut Shape;
+            if child.is_null() {
+                continue;
+            }
+            let mut prims = vec![];
+            flatten(child, V3::ZERO, Q::IDENTITY, &mut prims);
+            if let Some(part) = prims.first().and_then(|p| self.backend.add_part(id, p)) {
+                b.voxel_parts.insert(*c, part);
+            }
+        }
+    }
+
+    /// Before the step: asks for the missing voxel cells that the swept AABB of a dynamic
+    /// body overlaps (Havok asks from its collision detection), counts cell hits, and
+    /// returns the requests to make once BIG is released.
+    fn voxel_requests(&mut self, dt: f64) -> Vec<(*mut Shape, Vec<Cell>)> {
+        let voxels: Vec<*mut Body> = self
+            .bodies
+            .iter()
+            .copied()
+            .filter(|b| unsafe {
+                ugrid((**b).shape as *mut c_void).is_some() && (**b).backend_id.is_some()
+            })
+            .collect();
+        if voxels.is_empty() {
+            return vec![];
+        }
+        let mut boxes = vec![];
+        for &p in &self.bodies {
+            let b = unsafe { &*p };
+            if !matches!(b.motion(), Motion::Dynamic | Motion::Character) {
+                continue;
+            }
+            if let Some((lo, hi)) = b.backend_id.and_then(|id| self.backend.aabb(id)) {
+                // the distance covered this step, plus Havok's collision tolerance
+                let sweep = b.lin_vel * dt;
+                let m = V3::splat(0.1);
+                boxes.push((lo.min(lo + sweep) - m, hi.max(hi + sweep) + m));
+            }
+        }
+        let mut out = vec![];
+        for vb in voxels {
+            let vb = unsafe { &*vb };
+            let g = unsafe { ugrid(vb.shape as *mut c_void) }.unwrap();
+            let mut g = g.lock().unwrap();
+            let inv = vb.rot.inverse();
+            let mut missing = vec![];
+            let mut seen = std::collections::HashSet::new();
+            for (lo, hi) in &boxes {
+                let (mut a, mut z) = ([f64::MAX; 3], [f64::MIN; 3]);
+                for i in 0..8 {
+                    let corner = V3::new(
+                        if i & 1 == 0 { lo.x } else { hi.x },
+                        if i & 2 == 0 { lo.y } else { hi.y },
+                        if i & 4 == 0 { lo.z } else { hi.z },
+                    );
+                    let l = inv * (corner - vb.pos);
+                    for (k, v) in [l.x, l.y, l.z].into_iter().enumerate() {
+                        a[k] = a[k].min(v);
+                        z[k] = z[k].max(v);
+                    }
+                }
+                let Some((min, max)) = g.overlapping(a, z) else {
+                    continue;
+                };
+                for x in min[0]..=max[0] {
+                    for y in min[1]..=max[1] {
+                        for zc in min[2]..=max[2] {
+                            let c = [x, y, zc];
+                            match g.cells.get(&c) {
+                                Some(0) => {}
+                                Some(_) => g.hits += 1,
+                                None => {
+                                    if seen.insert(c) {
+                                        missing.push(c)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if !missing.is_empty() && g.request.is_some() {
+                out.push((vb.shape, missing));
+            }
+        }
+        out
+    }
+
+    /// A body whose center is inside voxel terrain and moves deeper has nothing left to
+    /// push it out; the game's cleanup removes it. Logged once per body.
+    fn log_lost(&mut self) {
+        for &p in &self.bodies {
+            let b = unsafe { &mut *p };
+            let (Some(id), false) = (b.backend_id, b.lost) else {
+                continue;
+            };
+            if !b.is_dynamic_or_character() {
+                continue;
+            }
+            let g = if b.gravity.is_null() {
+                V3::ZERO
+            } else {
+                unsafe { (*b.gravity).gravity }
+            };
+            let inward = if g.length() > 0.1 { g } else { b.lin_vel };
+            if inward.length() < 0.1 || b.lin_vel.dot(inward) <= 0.0 {
+                continue;
+            }
+            if let Some(v) = self.backend.inside_voxel(id, -inward.normalize()) {
+                b.lost = true;
+                eprintln!(
+                    "[havok-shim] warning: body {p:p} (mass {:.0}) is inside voxel body {:#x} and falls inward; the game's cleanup will remove it",
+                    b.mass, v
+                );
+            }
+        }
+    }
+
+    /// Updates the colliders of every voxel body whose grid changed.
+    fn sync_voxels(&mut self) {
+        let bodies = self.bodies.clone();
+        for p in bodies {
+            let b = unsafe { &mut *p };
+            let Some(g) = (unsafe { ugrid(b.shape as *mut c_void) }) else {
+                continue;
+            };
+            let dirty: Vec<Cell> = g.lock().unwrap().dirty.drain().collect();
+            if !dirty.is_empty() {
+                self.sync_cells(b, &dirty);
+            }
         }
     }
 
     /// Re-creates a body after a change the backend can't apply in place, with its joints.
     fn rebuild(&mut self, b: &mut Body) {
+        trace("rebuild", format_args!("{:p}", b as *const Body));
         if b.backend_id.is_some() {
             self.remove(b);
             self.add(b);
@@ -283,40 +649,6 @@ pub extern "C" fn HkSimulationIsland_GetOffsets(active: *mut c_void, bit: *mut c
 }
 
 #[no_mangle]
-pub extern "C" fn HkContactPointEvent_GetFieldOffsets(
-    sep: *mut c_void,
-    ty: *mut c_void,
-    props: *mut c_void,
-    cp: *mut c_void,
-    firing: *mut c_void,
-    first: *mut c_void,
-    last: *mut c_void,
-) {
-    // No contact events are fired yet; distinct offsets inside a 64-byte event.
-    for (p, v) in [
-        (sep, 0i32),
-        (ty, 8),
-        (props, 16),
-        (cp, 24),
-        (firing, 32),
-        (first, 33),
-        (last, 34),
-    ] {
-        out(p, v);
-    }
-}
-
-#[no_mangle]
-pub extern "C" fn HkContactPointProperties_GetFieldOffsets(user_data: *mut c_void) {
-    out(user_data, 0i32);
-}
-
-#[no_mangle]
-pub extern "C" fn HkCollisionEvent_GetOffsets(bodies: *mut c_void) {
-    out(bodies, 8i32);
-}
-
-#[no_mangle]
 pub extern "C" fn HkJobThreadPool_Create(count: *mut c_void) -> *mut c_void {
     out(count, 1i32);
     placeholder("HkJobThreadPool_Create")
@@ -358,7 +690,8 @@ pub extern "C" fn HkGroupFilter_Create(w: *mut c_void) -> *mut c_void {
 }
 
 fn set_pair(f: *mut c_void, a: i32, b: i32, on: bool) {
-    let _g = BIG.lock().unwrap();
+    defer_in_step!(set_pair(f, a, b, on));
+    let _g = lock();
     let w = unsafe { &mut *(*(f as *mut Filter)).world };
     let (a, b) = (a as usize & 31, b as usize & 31);
     for (x, y) in [(a, b), (b, a)] {
@@ -447,24 +780,39 @@ pub extern "C" fn HkGroupFilter_GetNewSystemGroup(_f: *mut c_void) -> i32 {
 
 // ---- world ----
 
-/// HkWorld.CInfo is Pack=1; the solver settings sit at these offsets.
+/// HkWorld.CInfo is Pack=1; the contact resting velocity, collision tolerance and solver
+/// settings sit at these offsets.
+const CINFO_CONTACT_RESTING_VELOCITY: usize = 16;
+const CINFO_COLLISION_TOLERANCE: usize = 47;
 const CINFO_SOLVER_ITERATIONS: usize = 77;
 const CINFO_SOLVER_MICROSTEPS: usize = 81;
 
 #[no_mangle]
 pub extern "C" fn HkWorld_CreateCInfo(cinfo: *mut c_void, _exit_cb: *mut c_void) -> *mut c_void {
-    let (gravity, iterations) = unsafe {
+    let (gravity, iterations, tolerance, resting) = unsafe {
         let g = (cinfo as *const Vector3).read_unaligned();
+        let resting = (cinfo.add(CINFO_CONTACT_RESTING_VELOCITY) as *const f32).read_unaligned();
         let it = (cinfo.add(CINFO_SOLVER_ITERATIONS) as *const i32).read_unaligned();
         let micro = (cinfo.add(CINFO_SOLVER_MICROSTEPS) as *const i32).read_unaligned();
-        (v3(g), (it.max(1) * micro.max(1)) as usize)
+        let tol = (cinfo.add(CINFO_COLLISION_TOLERANCE) as *const f32).read_unaligned();
+        (
+            v3(g),
+            (it.max(1) * micro.max(1)) as usize,
+            tol as f64,
+            resting as f64,
+        )
     };
-    eprintln!("[havok-shim] world: gravity {gravity:?}, {iterations} solver iterations");
+    eprintln!(
+        "[havok-shim] world: gravity {gravity:?}, {iterations} solver iterations, contact resting velocity {resting}"
+    );
     Box::into_raw(Box::new(World {
-        backend: Box::new(RapierBackend::new(iterations, gravity)),
+        backend: Box::new(RapierBackend::new(iterations, gravity, resting)),
+        contacts: Default::default(),
         bodies: vec![],
         collides_with: [u32::MAX; 32],
         gravity,
+        phantoms: HashSet::new(),
+        tolerance,
     })) as *mut c_void
 }
 
@@ -485,14 +833,15 @@ pub extern "C" fn HkWorld_GetGravity(w: *mut c_void) -> Vector3 {
 
 #[no_mangle]
 pub extern "C" fn HkWorld_AddEntity(w: *mut c_void, e: *mut c_void) {
-    let _g = BIG.lock().unwrap();
+    defer_in_step!(HkWorld_AddEntity(w, e));
+    let _g = lock();
     let (wd, b) = unsafe { (world(w), body(e)) };
     if !b.world.is_null() {
         return;
     }
     b.world = w as *mut World;
     b.mem.world = w as *mut World;
-    b.mem.island = if b.motion() == Motion::Dynamic {
+    b.mem.island = if matches!(b.motion(), Motion::Dynamic | Motion::Character) {
         &ACTIVE
     } else {
         &INACTIVE
@@ -501,6 +850,9 @@ pub extern "C" fn HkWorld_AddEntity(w: *mut c_void, e: *mut c_void) {
     wd.bodies.push(e as *mut Body);
     b.sync_mem();
     crate::constraints::reattach(wd, e);
+    let listeners = b.entity_listeners.clone();
+    drop(_g);
+    notify_entity(e, &listeners, true);
 }
 
 pub fn pose(e: *mut c_void) -> (V3, Q) {
@@ -510,13 +862,24 @@ pub fn pose(e: *mut c_void) -> (V3, Q) {
 
 #[no_mangle]
 pub extern "C" fn HkWorld_RemoveEntity(w: *mut c_void, e: *mut c_void) {
-    let _g = BIG.lock().unwrap();
-    let (wd, b) = unsafe { (world(w), body(e)) };
-    wd.remove(b);
-    wd.bodies.retain(|x| *x != e as *mut Body);
-    b.world = std::ptr::null_mut();
-    b.mem.world = std::ptr::null_mut();
-    b.mem.island = std::ptr::null();
+    defer_in_step!(HkWorld_RemoveEntity(w, e));
+    let (pairs, phantoms) = {
+        let _g = lock();
+        let (wd, b) = unsafe { (world(w), body(e)) };
+        wd.remove(b);
+        wd.bodies.retain(|x| *x != e as *mut Body);
+        b.world = std::ptr::null_mut();
+        b.mem.world = std::ptr::null_mut();
+        b.mem.island = std::ptr::null();
+        (
+            wd.contacts.end_pairs_of(e as *mut Body),
+            wd.end_phantoms_of(e as u64),
+        )
+    };
+    crate::contacts::end_collisions(pairs);
+    fire_phantoms(phantoms);
+    let listeners = unsafe { body(e).entity_listeners.clone() };
+    notify_entity(e, &listeners, false);
 }
 
 #[no_mangle]
@@ -531,37 +894,221 @@ pub extern "C" fn HkRigidBody_RemoveFromWorld(e: *mut c_void) {
 /// the whole step happens here.
 #[no_mangle]
 pub extern "C" fn HkWorld_InitMtStep(w: *mut c_void, _queue: *mut c_void, dt: f32) -> i32 {
-    let _g = BIG.lock().unwrap();
-    let wd = unsafe { world(w) };
-    for &p in &wd.bodies {
-        let b = unsafe { &mut *p };
-        if let (Some(id), false) = (b.backend_id, b.gravity.is_null()) {
-            let ga = unsafe { &*b.gravity };
-            if ga.added && b.motion() == Motion::Dynamic {
-                wd.backend.add_force(id, ga.gravity * b.mass);
+    let requests = {
+        let _g = lock();
+        unsafe { world(w) }.voxel_requests(dt as f64)
+    };
+    // The game builds the cells from worker threads, which call back into the shim.
+    for (shape, cells) in requests {
+        crate::voxels::request(shape, cells);
+    }
+    let mut activations = vec![];
+    let (jobs, broken, phantoms) = {
+        let _g = lock();
+        let wd = unsafe { world(w) };
+        wd.sync_voxels();
+        for &p in &wd.bodies {
+            let b = unsafe { &mut *p };
+            if let (Some(id), false) = (b.backend_id, b.gravity.is_null()) {
+                let ga = unsafe { &*b.gravity };
+                if ga.added && b.motion() == Motion::Dynamic {
+                    wd.backend.add_force(id, ga.gravity * b.mass);
+                }
+            }
+        }
+        wd.contacts.step += 1;
+        if wd.contacts.step % LOST_CHECK_STEPS == 0 {
+            wd.log_lost();
+        }
+        IN_STEP.with(|s| s.set(true));
+        {
+            let World {
+                backend, contacts, ..
+            } = &mut *wd;
+            let hook = crate::contacts::Hook {
+                contacts: std::cell::RefCell::new(contacts),
+            };
+            backend.step(dt as f64, &hook);
+        }
+        IN_STEP.with(|s| s.set(false));
+        let mut touching = vec![];
+        wd.backend.contacts(
+            &|a, b| unsafe {
+                crate::contacts::tracked(&*(a as *const Body))
+                    || crate::contacts::tracked(&*(b as *const Body))
+            },
+            &mut touching,
+        );
+        let jobs = wd.contacts.collect(touching);
+        // The limit's worth of impulse for the contacts dropped at the break-off limit
+        if wd.contacts.step % 30 == 0 {
+            trace("step", format_args!("{}", wd.contacts.step));
+        }
+        for (a, b, imp, at) in wd.contacts.take_caps() {
+            trace("cap", format_args!("{a:p} {b:p} {imp:?}"));
+            for (body, imp) in [(a, imp), (b, -imp)] {
+                let body = unsafe { &*body };
+                if let (Some(id), true) = (body.backend_id, body.is_dynamic_or_character()) {
+                    wd.backend.apply_impulse(id, imp, Some(at));
+                }
+            }
+        }
+        for &p in &wd.bodies {
+            let b = unsafe { &mut *p };
+            if let Some(id) = b.backend_id {
+                let s = wd.backend.state(id);
+                b.pos = s.pos;
+                b.rot = s.rot;
+                b.lin_vel = s.lin_vel;
+                b.ang_vel = s.ang_vel;
+                // Havok clamps to the body's maximum velocities; Rapier doesn't
+                let (lmax, amax) = (b.max_linear_velocity as f64, b.max_angular_velocity as f64);
+                if b.lin_vel.length() > lmax || b.ang_vel.length() > amax {
+                    b.lin_vel = b.lin_vel.clamp_length_max(lmax);
+                    b.ang_vel = b.ang_vel.clamp_length_max(amax);
+                    wd.backend.set_velocity(id, b.lin_vel, b.ang_vel);
+                }
+                // The break-off callbacks below still see the velocities of the impact
+                let (lin, ang) = (b.mem.lin_vel, b.mem.ang_vel);
+                b.sync_mem();
+                (b.mem.lin_vel, b.mem.ang_vel) = (lin, ang);
+                // Sleeping bodies are inactive islands, and their listeners hear about it
+                if matches!(b.motion(), Motion::Dynamic) {
+                    let asleep = wd.backend.sleeping(id);
+                    let was = std::ptr::eq(b.mem.island, &INACTIVE);
+                    if asleep != was {
+                        b.mem.island = if asleep { &INACTIVE } else { &ACTIVE };
+                        activations.push((p, !asleep));
+                    }
+                }
+            }
+        }
+        let broken = crate::constraints::after_step();
+        (jobs, broken, wd.phantom_events())
+    };
+    jobs.break_off();
+    {
+        let _g = lock();
+        for &p in &unsafe { world(w) }.bodies {
+            unsafe { (*p).sync_mem() };
+        }
+    }
+    // Changes the contact callbacks made inside the step
+    run_deferred();
+    fire_phantoms(phantoms);
+    for (b, active) in activations {
+        let listeners = unsafe { (*b).activation.clone() };
+        for l in listeners {
+            let l = unsafe { &*(l as *const ActivationListener) };
+            if let Some(cb) = if active {
+                l.on_activate
+            } else {
+                l.on_deactivate
+            } {
+                cb(l as *const ActivationListener as *mut c_void);
             }
         }
     }
-    wd.backend.step(dt as f64);
-    for &p in &wd.bodies {
-        let b = unsafe { &mut *p };
-        if let Some(id) = b.backend_id {
-            let s = wd.backend.state(id);
-            b.pos = s.pos;
-            b.rot = s.rot;
-            b.lin_vel = s.lin_vel;
-            b.ang_vel = s.ang_vel;
-            // Havok clamps to the body's maximum velocities; Rapier doesn't
-            let (lmax, amax) = (b.max_linear_velocity as f64, b.max_angular_velocity as f64);
-            if b.lin_vel.length() > lmax || b.ang_vel.length() > amax {
-                b.lin_vel = b.lin_vel.clamp_length_max(lmax);
-                b.ang_vel = b.ang_vel.clamp_length_max(amax);
-                wd.backend.set_velocity(id, b.lin_vel, b.ang_vel);
-            }
-            b.sync_mem();
-        }
-    }
+    jobs.events(&mut unsafe { world(w) }.contacts);
+    crate::constraints::remove_broken(broken);
+    let _g = lock();
+    unsafe { world(w) }.contacts.forget(&jobs.removed);
     1
+}
+
+// ---- activation (sleeping) ----
+
+pub struct ActivationListener {
+    on_activate: Option<extern "C" fn(*mut c_void)>,
+    on_deactivate: Option<extern "C" fn(*mut c_void)>,
+}
+
+#[no_mangle]
+pub extern "C" fn HkActivationListener_Create(on: *mut c_void, off: *mut c_void) -> *mut c_void {
+    let f = |p: *mut c_void| {
+        (!p.is_null())
+            .then(|| unsafe { std::mem::transmute::<*mut c_void, extern "C" fn(*mut c_void)>(p) })
+    };
+    Box::into_raw(Box::new(ActivationListener {
+        on_activate: f(on),
+        on_deactivate: f(off),
+    })) as *mut c_void
+}
+
+#[no_mangle]
+pub extern "C" fn HkEntity_AddActivationListener(e: *mut c_void, l: *mut c_void) {
+    let _g = lock();
+    let b = unsafe { body(e) };
+    if !b.activation.contains(&l) {
+        b.activation.push(l);
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn HkEntity_RemoveActivationListener(e: *mut c_void, l: *mut c_void) {
+    let _g = lock();
+    unsafe { body(e).activation.retain(|x| *x != l) };
+}
+
+fn set_sleeping(e: *mut c_void, sleep: bool) {
+    defer_in_step!(set_sleeping(e, sleep));
+    let _g = lock();
+    let b = unsafe { body(e) };
+    if let (Some(id), false) = (b.backend_id, b.world.is_null()) {
+        unsafe { (*b.world).backend.set_sleeping(id, sleep) };
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn HkRigidBody_Activate(e: *mut c_void) {
+    set_sleeping(e, false)
+}
+
+#[no_mangle]
+pub extern "C" fn HkRigidBody_ActivateAsCriticalOperation(e: *mut c_void) {
+    set_sleeping(e, false)
+}
+
+#[no_mangle]
+pub extern "C" fn HkRigidBody_Deactivate(e: *mut c_void) {
+    set_sleeping(e, true)
+}
+
+#[no_mangle]
+pub extern "C" fn HkRigidBody_RequestDeactivation(e: *mut c_void) {
+    set_sleeping(e, true)
+}
+
+#[no_mangle]
+pub extern "C" fn HkRigidBody_GetIsActive(e: *mut c_void) -> i32 {
+    std::ptr::eq(unsafe { body(e).mem.island }, &ACTIVE) as i32
+}
+
+#[no_mangle]
+pub extern "C" fn HkRigidBody_GetEnableDeactivation(e: *mut c_void) -> i32 {
+    unsafe { body(e).can_sleep as i32 }
+}
+
+#[no_mangle]
+pub extern "C" fn HkRigidBody_SetEnableDeactivation(e: *mut c_void, v: u8) {
+    defer_in_step!(HkRigidBody_SetEnableDeactivation(e, v));
+    let _g = lock();
+    let b = unsafe { body(e) };
+    b.can_sleep = flag(v);
+    if let (Some(id), false) = (b.backend_id, b.world.is_null()) {
+        unsafe { (*b.world).backend.set_can_sleep(id, b.can_sleep) };
+    }
+}
+
+/// HkContactPointEvent.UpdateVelocities: takes the velocities the game wrote into the
+/// body's memory during a contact callback.
+pub fn take_mem_velocities(e: *mut c_void) {
+    let b = unsafe { body(e) };
+    let (l, a) = (b.mem.lin_vel, b.mem.ang_vel);
+    with_body(e, |b| {
+        b.lin_vel = V3::new(l[0] as f64, l[1] as f64, l[2] as f64);
+        b.ang_vel = V3::new(a[0] as f64, a[1] as f64, a[2] as f64);
+    })
 }
 
 #[no_mangle]
@@ -574,20 +1121,9 @@ pub extern "C" fn HkWorld_FinishMtStep(
 }
 
 #[no_mangle]
-pub extern "C" fn HkWorld_CastRayFilterLayer(
-    _w: *mut c_void,
-    _from: Vector3,
-    _to: Vector3,
-    _layer: i32,
-    _use: u8,
-    _hit: *mut c_void,
-) -> i32 {
-    0
-}
-
-#[no_mangle]
 pub extern "C" fn HkWorld_RefreshCollisionFilterOnEntity(w: *mut c_void, e: *mut c_void) {
-    let _g = BIG.lock().unwrap();
+    defer_in_step!(HkWorld_RefreshCollisionFilterOnEntity(w, e));
+    let _g = lock();
     unsafe { world(w).rebuild(body(e)) }
 }
 
@@ -598,7 +1134,7 @@ pub struct Cinfo {
     body: Body,
 }
 
-unsafe fn cinfo<'a>(p: *mut c_void) -> &'a mut Body {
+pub unsafe fn cinfo<'a>(p: *mut c_void) -> &'a mut Body {
     &mut (*(p as *mut Cinfo)).body
 }
 
@@ -612,6 +1148,7 @@ pub extern "C" fn HkRigidBodyCinfo_Release(p: *mut c_void) {
     drop(unsafe { Box::from_raw(p as *mut Cinfo) })
 }
 
+#[macro_export]
 macro_rules! cinfo_setter {
     ($name:ident, $ty:ty, |$b:ident, $v:ident| $body:expr) => {
         #[no_mangle]
@@ -657,6 +1194,17 @@ cinfo_setter!(
     HkMassProperties,
     |b, v| set_mass_props(b, &v)
 );
+cinfo_setter!(HkRigidBodyCinfo_SetQualityType, i32, |b, v| b.quality = v);
+cinfo_setter!(
+    HkRigidBodyCinfo_SetContactPointCallbackDelay,
+    u16,
+    |b, v| b.cp_delay = v
+);
+
+#[no_mangle]
+pub extern "C" fn HkRigidBodyCinfo_GetContactPointCallbackDelay(p: *mut c_void) -> u16 {
+    unsafe { cinfo(p).cp_delay }
+}
 cinfo_setter!(HkRigidBodyCinfo_SetCenterOfMass, Vector3, |b, v| b.com =
     v3(v));
 
@@ -672,7 +1220,7 @@ fn set_mass_props(b: &mut Body, m: &HkMassProperties) {
     b.inertia = V3::new(t[0] as f64, t[5] as f64, t[10] as f64);
 }
 
-fn new_body(c: &Body) -> *mut c_void {
+pub fn new_body(c: &Body) -> *mut c_void {
     let mut b = Body::new();
     b.shape = c.shape;
     b.motion_type = c.motion_type;
@@ -690,8 +1238,36 @@ fn new_body(c: &Body) -> *mut c_void {
     b.friction = c.friction;
     b.restitution = c.restitution;
     b.filter_info = c.filter_info;
+    b.quality = c.quality;
+    b.cp_delay = c.cp_delay;
+    b.can_sleep = c.can_sleep;
     b.sync_mem();
     Box::into_raw(Box::new(b)) as *mut c_void
+}
+
+/// A dynamic body of a loaded physics system (ragdoll)
+pub fn system_body(sb: &crate::tagfile::SystemBody) -> *mut c_void {
+    let mut c = Body::new();
+    c.shape = sb.shape;
+    c.pos = sb.pos;
+    c.rot = sb.rot;
+    c.com = sb.com;
+    c.mass = sb.mass;
+    c.inertia = sb.inertia;
+    c.friction = sb.friction;
+    c.restitution = sb.restitution;
+    c.angular_damping = sb.angular_damping;
+    let b = new_body(&c);
+    unsafe { body(b).name = std::ffi::CString::new(sb.name.clone()).ok() };
+    b
+}
+
+/// The caller releases the string (HkGlobal_ReleaseString).
+#[no_mangle]
+pub extern "C" fn HkRigidBody_GetNativeObjectName(e: *mut c_void) -> *mut c_void {
+    let name = unsafe { body(e).name.clone() };
+    name.unwrap_or_else(|| CString::new("hkpRigidBody").unwrap())
+        .into_raw() as *mut c_void
 }
 
 #[no_mangle]
@@ -708,10 +1284,16 @@ pub extern "C" fn HkRigidBody_CreateWithCustomVelocity(c: *mut c_void) -> *mut c
 
 /// Runs `f` on a body under the lock, then pushes pose and velocity to the backend.
 fn with_body(e: *mut c_void, f: impl FnOnce(&mut Body)) {
-    let _g = BIG.lock().unwrap();
+    let _g = lock();
     let b = unsafe { body(e) };
     f(b);
     b.sync_mem();
+    if in_step() {
+        // The step's result would overwrite the change: apply it again afterwards
+        let (pos, rot, lin, ang) = (b.pos, b.rot, b.lin_vel, b.ang_vel);
+        defer(move || set_state(e, pos, rot, lin, ang));
+        return;
+    }
     if let (Some(id), false) = (b.backend_id, b.world.is_null()) {
         let w = unsafe { &mut *b.world };
         w.backend.set_pose(id, b.pos, b.rot);
@@ -719,18 +1301,65 @@ fn with_body(e: *mut c_void, f: impl FnOnce(&mut Body)) {
     }
 }
 
+fn set_state(e: *mut c_void, pos: V3, rot: Q, lin: V3, ang: V3) {
+    with_body(e, |b| {
+        (b.pos, b.rot, b.lin_vel, b.ang_vel) = (pos, rot, lin, ang)
+    })
+}
+
+fn no_change(_: &mut Body) {}
+
 fn rebuild(e: *mut c_void, f: impl FnOnce(&mut Body)) {
-    let _g = BIG.lock().unwrap();
+    let _g = lock();
     let b = unsafe { body(e) };
     f(b);
     b.sync_mem();
+    if in_step() {
+        defer(move || rebuild(e, no_change));
+        return;
+    }
     if !b.world.is_null() {
         unsafe { (*b.world).rebuild(b) };
     }
 }
 
+/// Damping changes in place: a rebuilt body would lose its contacts, and Rapier would
+/// ignore impulses until its next step computed the new body's world inertia (wheels
+/// braking and driving every frame)
+fn set_damping(e: *mut c_void, f: impl FnOnce(&mut Body)) {
+    let _g = lock();
+    let b = unsafe { body(e) };
+    f(b);
+    if in_step() {
+        defer(move || set_damping(e, no_change));
+        return;
+    }
+    if let (Some(id), false) = (b.backend_id, b.world.is_null()) {
+        let w = unsafe { &mut *b.world };
+        w.backend
+            .set_damping(id, b.linear_damping, b.angular_damping);
+    }
+}
+
+/// Friction and restitution change in place, like damping (MyMotorSuspension changes the
+/// wheel's friction whenever it brakes)
+fn set_material(e: *mut c_void, f: impl FnOnce(&mut Body)) {
+    let _g = lock();
+    let b = unsafe { body(e) };
+    f(b);
+    if in_step() {
+        defer(move || set_material(e, no_change));
+        return;
+    }
+    if let (Some(id), false) = (b.backend_id, b.world.is_null()) {
+        let w = unsafe { &mut *b.world };
+        w.backend.set_material(id, b.friction, b.restitution);
+    }
+}
+
 fn impulse(e: *mut c_void, imp: V3, point: Option<V3>, angular: bool) {
-    let _g = BIG.lock().unwrap();
+    defer_in_step!(impulse(e, imp, point, angular));
+    let _g = lock();
     let b = unsafe { body(e) };
     if let (Some(id), false) = (b.backend_id, b.world.is_null()) {
         let w = unsafe { &mut *b.world };
@@ -739,6 +1368,11 @@ fn impulse(e: *mut c_void, imp: V3, point: Option<V3>, angular: bool) {
         } else {
             w.backend.apply_impulse(id, imp, point);
         }
+        // The game reads the velocities back (and the jetpack adds gravity to them) before
+        // the step, so they must show the impulse right away, as in Havok
+        let s = w.backend.state(id);
+        (b.lin_vel, b.ang_vel) = (s.lin_vel, s.ang_vel);
+        b.sync_mem();
     }
 }
 
@@ -758,6 +1392,7 @@ pub extern "C" fn HkRigidBody_SetTransform(e: *mut c_void, m: Matrix) {
 
 #[no_mangle]
 pub extern "C" fn HkRigidBody_SetLinearVelocity(e: *mut c_void, v: Vector3) {
+    trace("HkRigidBody_SetLinearVelocity", format_args!("{e:p} {v:?}"));
     with_body(e, |b| b.lin_vel = v3(v))
 }
 
@@ -794,6 +1429,10 @@ pub extern "C" fn HkRigidBody_GetRotation(e: *mut c_void) -> Quaternion {
 
 #[no_mangle]
 pub extern "C" fn HkRigidBody_ApplyForce(e: *mut c_void, time: f32, force: Vector3) {
+    trace(
+        "HkRigidBody_ApplyForce",
+        format_args!("{e:p} {time} {force:?}"),
+    );
     impulse(e, v3(force) * time as f64, None, false)
 }
 
@@ -809,16 +1448,28 @@ pub extern "C" fn HkRigidBody_ApplyForceToPoint(
 
 #[no_mangle]
 pub extern "C" fn HkRigidBody_ApplyLinearImpulse(e: *mut c_void, imp: Vector3) {
+    trace(
+        "HkRigidBody_ApplyLinearImpulse",
+        format_args!("{e:p} {imp:?}"),
+    );
     impulse(e, v3(imp), None, false)
 }
 
 #[no_mangle]
 pub extern "C" fn HkRigidBody_ApplyPointImpulse(e: *mut c_void, imp: Vector3, point: Vector3) {
+    trace(
+        "HkRigidBody_ApplyPointImpulse",
+        format_args!("{e:p} {imp:?} at {point:?}"),
+    );
     impulse(e, v3(imp), Some(v3(point)), false)
 }
 
 #[no_mangle]
 pub extern "C" fn HkRigidBody_ApplyAngularImpulse(e: *mut c_void, imp: Vector3) {
+    trace(
+        "HkRigidBody_ApplyAngularImpulse",
+        format_args!("{e:p} {imp:?}"),
+    );
     impulse(e, v3(imp), None, true)
 }
 
@@ -850,11 +1501,16 @@ pub extern "C" fn HkRigidBody_GetMass(e: *mut c_void) -> f32 {
 
 #[no_mangle]
 pub extern "C" fn HkRigidBody_SetMass(e: *mut c_void, m: f32) {
+    trace("HkRigidBody_SetMass", format_args!("{e:p} {m}"));
     rebuild(e, |b| b.mass = m as f64)
 }
 
 #[no_mangle]
 pub extern "C" fn HkRigidBody_SetMassProperties(e: *mut c_void, m: HkMassProperties) {
+    trace(
+        "HkRigidBody_SetMassProperties",
+        format_args!("{e:p} {}", m.mass),
+    );
     rebuild(e, |b| set_mass_props(b, &m))
 }
 
@@ -901,7 +1557,11 @@ pub extern "C" fn HkRigidBody_SetShape(e: *mut c_void, s: *mut c_void) -> i32 {
 
 #[no_mangle]
 pub extern "C" fn HkRigidBody_UpdateShape(e: *mut c_void) -> i32 {
-    rebuild(e, |_| {});
+    // Voxel bodies keep their cell colliders up to date before every step; the game calls
+    // this whenever a cell changes.
+    if unsafe { ugrid(body(e).shape as *mut c_void).is_none() } {
+        rebuild(e, |_| {});
+    }
     1
 }
 
@@ -913,7 +1573,7 @@ pub extern "C" fn HkRigidBody_UpdateMotionType(e: *mut c_void, t: i32) {
     rebuild(e, |b| {
         b.motion_type = t as u8;
         if !b.world.is_null() {
-            b.mem.island = if b.motion() == Motion::Dynamic {
+            b.mem.island = if matches!(b.motion(), Motion::Dynamic | Motion::Character) {
                 &ACTIVE
             } else {
                 &INACTIVE
@@ -941,7 +1601,7 @@ pub extern "C" fn HkRigidBody_SetLayer(e: *mut c_void, l: i32) {
 
 #[no_mangle]
 pub extern "C" fn HkRigidBody_SetLinearDamping(e: *mut c_void, v: f32) {
-    rebuild(e, |b| b.linear_damping = v as f64)
+    set_damping(e, |b| b.linear_damping = v as f64)
 }
 
 #[no_mangle]
@@ -951,7 +1611,7 @@ pub extern "C" fn HkRigidBody_GetLinearDamping(e: *mut c_void) -> f32 {
 
 #[no_mangle]
 pub extern "C" fn HkRigidBody_SetAngularDamping(e: *mut c_void, v: f32) {
-    rebuild(e, |b| b.angular_damping = v as f64)
+    set_damping(e, |b| b.angular_damping = v as f64)
 }
 
 #[no_mangle]
@@ -961,12 +1621,12 @@ pub extern "C" fn HkRigidBody_GetAngularDamping(e: *mut c_void) -> f32 {
 
 #[no_mangle]
 pub extern "C" fn HkRigidBody_SetFriction(e: *mut c_void, v: f32) {
-    rebuild(e, |b| b.friction = v as f64)
+    set_material(e, |b| b.friction = v as f64)
 }
 
 #[no_mangle]
 pub extern "C" fn HkRigidBody_SetRestitution(e: *mut c_void, v: f32) {
-    rebuild(e, |b| b.restitution = v as f64)
+    set_material(e, |b| b.restitution = v as f64)
 }
 
 #[no_mangle]
@@ -994,11 +1654,6 @@ pub extern "C" fn HkRigidBody_GetMarkedForVelocityRecompute(_e: *mut c_void) -> 
     0
 }
 
-#[no_mangle]
-pub extern "C" fn HkRigidBody_GetNativeObjectName(_e: *mut c_void) -> *mut c_void {
-    CString::new("hkpRigidBody").unwrap().into_raw() as *mut c_void
-}
-
 // ---- gravity actions (HkRigidBody.Gravity) ----
 
 #[no_mangle]
@@ -1019,7 +1674,12 @@ pub extern "C" fn HkRigidBody_GetGravityAction(
 
 #[no_mangle]
 pub extern "C" fn HkRigidBody_AddGravityAction(e: *mut c_void, action: *mut c_void) {
-    let _g = BIG.lock().unwrap();
+    defer_in_step!(HkRigidBody_AddGravityAction(e, action));
+    trace(
+        "HkRigidBody_AddGravityAction",
+        format_args!("{e:p} {action:p}"),
+    );
+    let _g = lock();
     let b = unsafe { body(e) };
     b.gravity = action as *mut GravityAction;
     unsafe { (*b.gravity).added = true };
@@ -1038,86 +1698,171 @@ pub extern "C" fn HkRigidBody_GetGravity(action: *mut c_void) -> Vector3 {
 
 #[no_mangle]
 pub extern "C" fn HkRigidBody_SetGravity(action: *mut c_void, g: Vector3) {
-    let _g = BIG.lock().unwrap();
+    defer_in_step!(HkRigidBody_SetGravity(action, g));
+    trace("HkRigidBody_SetGravity", format_args!("{action:p} {g:?}"));
+    let _g = lock();
     unsafe { (*(action as *mut GravityAction)).gravity = v3(g) };
 }
 
 #[no_mangle]
 pub extern "C" fn HkRigidBody_ReleaseGravity(action: *mut c_void) {
-    let _g = BIG.lock().unwrap();
+    defer_in_step!(HkRigidBody_ReleaseGravity(action));
+    let _g = lock();
     unsafe { (*(action as *mut GravityAction)).added = false };
 }
 
-// ---- character (kept where the game puts it) ----
+/// MyMotorSuspension attaches Havok's wheel response modifier to the wheel body; the
+/// shim only marks the body as a wheel (`Body::wheel`). The handle holds the body: it
+/// must be a pointer of its own, as HavokWrapper maps native pointers to its objects.
+#[no_mangle]
+pub extern "C" fn HkWheelResponseModifierUtil_Create(
+    rb: *mut c_void,
+    _softness: *mut c_void,
+    _acceleration: *mut c_void,
+) -> *mut c_void {
+    let _g = lock();
+    unsafe { body(rb).wheel = true };
+    Box::into_raw(Box::new(rb)) as *mut c_void
+}
 
-#[repr(C)]
-pub struct Character {
-    body: *mut c_void,
+/// MyGridPhysics' TOI optimizer switches a grid between Moving and Debris quality
+#[no_mangle]
+pub extern "C" fn HkEntity_SetQuality(e: *mut c_void, quality: i32) {
+    defer_in_step!(HkEntity_SetQuality(e, quality));
+    let _g = lock();
+    let b = unsafe { body(e) };
+    b.quality = quality;
+    if let (Some(id), false) = (b.backend_id, b.world.is_null()) {
+        unsafe { (*b.world).backend.set_ccd(id, ccd(quality)) };
+    }
 }
 
 #[no_mangle]
-pub extern "C" fn HkCharacterRigidBodyCinfo_Create() -> *mut c_void {
-    HkRigidBodyCinfo_Create()
+pub extern "C" fn HkEntity_GetQuality(e: *mut c_void) -> i32 {
+    let _g = lock();
+    unsafe { body(e).quality }
 }
 
-cinfo_setter!(HkCharacterRigidBodyCinfo_SetShape, *mut c_void, |b, v| b
-    .shape =
-    v as *mut Shape);
-cinfo_setter!(HkCharacterRigidBodyCinfo_SetMass, f32, |b, v| b.mass =
-    v as f64);
-cinfo_setter!(HkCharacterRigidBodyCinfo_SetFriction, f32, |b, v| b
-    .friction =
-    v as f64);
-cinfo_setter!(
-    HkCharacterRigidBodyCinfo_SetCollisionFilterInfo,
-    i32,
-    |b, v| b.filter_info = v as u32
-);
-
-#[no_mangle]
-pub extern "C" fn HkCharacterRigidBodyCinfo_GetShape(p: *mut c_void) -> *mut c_void {
-    HkRigidBodyCinfo_GetShape(p)
+/// HkEntityListener: the game's callbacks (listener, entity). HkRagdoll counts its bodies
+/// into the world with them.
+pub struct EntityListener {
+    on_add: Option<extern "C" fn(*mut c_void, *mut c_void)>,
+    on_remove: Option<extern "C" fn(*mut c_void, *mut c_void)>,
 }
 
-#[no_mangle]
-pub extern "C" fn HkCharacterRigidBody_Create(c: *mut c_void, _max_speed: f32) -> *mut c_void {
-    let b = new_body(unsafe { cinfo(c) });
-    unsafe { body(b).motion_type = MT_CHARACTER };
-    Box::into_raw(Box::new(Character { body: b })) as *mut c_void
+fn notify_entity(e: *mut c_void, listeners: &[*mut EntityListener], added: bool) {
+    for &l in listeners {
+        let ll = unsafe { &*l };
+        if let Some(cb) = if added { ll.on_add } else { ll.on_remove } {
+            cb(l as *mut c_void, e);
+        }
+    }
 }
 
 #[no_mangle]
-pub extern "C" fn HkCharacterRigidBody_GetCharacterRigidbody(c: *mut c_void) -> *mut c_void {
-    unsafe { (*(c as *mut Character)).body }
+pub extern "C" fn HkEntityListener_Create(
+    on_add: Option<extern "C" fn(*mut c_void, *mut c_void)>,
+    on_remove: Option<extern "C" fn(*mut c_void, *mut c_void)>,
+    _on_delete: *mut c_void,
+    _on_shape_change: *mut c_void,
+    _on_motion_type_change: *mut c_void,
+) -> *mut c_void {
+    Box::into_raw(Box::new(EntityListener { on_add, on_remove })) as *mut c_void
+}
+
+/// HkEntity removes its listener before the listener is released
+#[no_mangle]
+pub extern "C" fn HkEntityListener_Release(l: *mut c_void) {
+    if !l.is_null() {
+        drop(unsafe { Box::from_raw(l as *mut EntityListener) });
+    }
 }
 
 #[no_mangle]
-pub extern "C" fn HkCharacterRigidBody_GetRigidBodyTransform(c: *mut c_void) -> Matrix {
-    let b = unsafe { body((*(c as *mut Character)).body) };
-    let mut m = Matrix { m: b.mem.transform };
-    m.m[3] = 0.0;
-    m.m[7] = 0.0;
-    m.m[11] = 0.0;
-    m.m[15] = 1.0;
-    m
+pub extern "C" fn HKEntity_AddEntityListener(e: *mut c_void, l: *mut c_void) {
+    let _g = lock();
+    unsafe { body(e).entity_listeners.push(l as *mut EntityListener) };
 }
 
 #[no_mangle]
-pub extern "C" fn HkCharacterRigidBody_SetRigidBodyTransform(c: *mut c_void, m: Matrix) {
-    HkRigidBody_SetWorldMatrix(unsafe { (*(c as *mut Character)).body }, m)
+pub extern "C" fn HKEntity_RemoveEntityListener(e: *mut c_void, l: *mut c_void) {
+    let _g = lock();
+    unsafe {
+        body(e)
+            .entity_listeners
+            .retain(|&x| x != l as *mut EntityListener)
+    };
+}
+
+/// The game sets the deactivation class on the motion it gets here; the body stands in
+#[no_mangle]
+pub extern "C" fn HkRigidBody_GetMotion(e: *mut c_void) -> *mut c_void {
+    e
+}
+
+/// The property Havok's mass changer util needs on its body (ABI bench masschanger)
+const MASS_CHANGER_PROPERTY: i32 = 255;
+
+#[no_mangle]
+pub extern "C" fn HkEntity_SetProperty(e: *mut c_void, key: i32, v: f32) {
+    let _g = lock();
+    let b = unsafe { body(e) };
+    b.properties.retain(|p| p.0 != key);
+    b.properties.push((key, v));
 }
 
 #[no_mangle]
-pub extern "C" fn HkCharacterRigidBody_GetPosition(c: *mut c_void) -> Vector3 {
-    HkRigidBody_GetPosition(unsafe { (*(c as *mut Character)).body })
+pub extern "C" fn HkEntity_HasProperty(e: *mut c_void, key: i32) -> i32 {
+    let _g = lock();
+    unsafe { body(e).properties.iter().any(|p| p.0 == key) as i32 }
 }
 
 #[no_mangle]
-pub extern "C" fn HkCharacterRigidBody_SetLinearVelocity(c: *mut c_void, v: Vector3) {
-    HkRigidBody_SetLinearVelocity(unsafe { (*(c as *mut Character)).body }, v)
+pub extern "C" fn HkEntity_RemoveProperty(e: *mut c_void, key: i32) {
+    let _g = lock();
+    unsafe { body(e).properties.retain(|p| p.0 != key) };
+}
+
+/// HkMassChangerUtil scales the inverse masses in a body's contacts with bodies on the
+/// masked layers. The game only zeroes the other body's (MyCharacter, MyFloatingObject,
+/// inventory bags, debris), so that the body can't push them: a character walking into
+/// a ship doesn't move it. The shim makes the other body dominate those contacts
+/// (`Material::dominance`); other scales are ignored. The handle holds the body.
+#[no_mangle]
+pub extern "C" fn HkMassChangerUtil_Create(
+    rb: *mut c_void,
+    other_layers: i32,
+    _scale: f32,
+    other_scale: f32,
+) -> *mut c_void {
+    let _g = lock();
+    if other_scale == 0.0 {
+        unsafe { body(rb).immovable_layers = other_layers as u32 };
+    }
+    Box::into_raw(Box::new(rb)) as *mut c_void
 }
 
 #[no_mangle]
-pub extern "C" fn HkCharacterRigidBody_GetLinearVelocity(c: *mut c_void) -> Vector3 {
-    HkRigidBody_GetLinearVelocity(unsafe { (*(c as *mut Character)).body })
+pub extern "C" fn HkMassChangerUtil_IsValid(util: *mut c_void) -> i32 {
+    !util.is_null() as i32
+}
+
+#[no_mangle]
+pub extern "C" fn HkMassChangerUtil_Remove(util: *mut c_void) {
+    if util.is_null() {
+        return;
+    }
+    let _g = lock();
+    let rb = unsafe { *Box::from_raw(util as *mut *mut c_void) };
+    unsafe { body(rb).immovable_layers = 0 };
+}
+
+#[no_mangle]
+pub extern "C" fn HkWheelResponseModifierUtil_Release(util: *mut c_void) {
+    if util.is_null() {
+        return;
+    }
+    let _g = lock();
+    let rb = unsafe { *Box::from_raw(util as *mut *mut c_void) };
+    unsafe { body(rb).wheel = false };
 }

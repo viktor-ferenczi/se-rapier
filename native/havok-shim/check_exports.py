@@ -22,7 +22,7 @@ def expected() -> set[str]:
     for path in SRC.glob("*.rs"):
         text = path.read_text()
         names |= set(re.findall(r'pub (?:unsafe )?extern "C" fn (\w+)\s*\(', text))
-        names |= set(re.findall(r"\w+_setter!\(\s*(\w+)\s*,", text))
+        names |= set(re.findall(r"\w+_(?:getter|setter)!\(\s*(\w+)\s*,", text))
     return names
 
 

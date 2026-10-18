@@ -28,3 +28,7 @@ strip = "symbols"
 inherits = "release"
 debug = 1
 strip = "none"
+
+# Rapier with contact recycling for hooked collider pairs (vendor/README.md)
+[patch.crates-io]
+rapier3d-f64 = { path = "../vendor/rapier3d-f64" }

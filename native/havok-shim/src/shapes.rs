@@ -18,7 +18,8 @@ pub mod ty {
     pub const TRANSFORM: i32 = 14;
     pub const STATIC_COMPOUND: i32 = 16;
     pub const BV_COMPRESSED_MESH: i32 = 17;
-    pub const USER0: i32 = 19; // Keen's grid shape and the voxel uniform grid
+    /// Keen's grid shape and the voxel uniform grid, as the real Havok reports them
+    pub const BV_TREE: i32 = 22;
     pub const BV: i32 = 30;
     pub const PHANTOM_CALLBACK: i32 = 32;
     pub const INVALID: i32 = 34;
@@ -50,17 +51,25 @@ pub enum Kind {
         child: *mut Shape,
         t: V3,
         q: Q,
+        /// hkpConvexTransformShape (true) or hkpTransformShape (false)
+        convex: bool,
     },
     List {
         children: Vec<*mut Shape>,
     },
-    /// Keen's HkGridShape: each AddShapes call adds the shapes of one block
-    Grid {
-        cell: f64,
-        blocks: Vec<(Vec<*mut Shape>, Vector3S, Vector3S)>,
-    },
+    /// Keen's HkGridShape (grid.rs)
+    Grid(Box<crate::grid::GridData>),
+    /// A bounding volume shape around its child. A phantom callback child turns the
+    /// bounding volume into a sensor.
     Bv {
+        bv: *mut Shape,
         child: *mut Shape,
+    },
+    /// HkPhantomCallbackShape: enter and leave callbacks for bodies overlapping the
+    /// bounding volume of the Bv shape it is the child of
+    Phantom {
+        enter: Option<PhantomHandler>,
+        leave: Option<PhantomHandler>,
     },
     StaticCompound {
         instances: Vec<(*mut Shape, Matrix)>,
@@ -69,11 +78,12 @@ pub enum Kind {
         vertices: Vec<V3>,
         triangles: Vec<[u32; 3]>,
     },
-    /// Shapes the prototype gives no collision: phantoms, voxel uniform grids
-    Empty {
-        htype: i32,
-    },
+    /// Keen's HkUniformGridShape of voxel cells (voxels.rs)
+    UniformGrid(Box<std::sync::Mutex<crate::voxels::UGrid>>),
 }
+
+/// The game's phantom handler: (phantom callback shape, rigid body)
+pub type PhantomHandler = extern "C" fn(*mut c_void, *mut c_void);
 
 pub struct Shape {
     pub kind: Kind,
@@ -132,18 +142,27 @@ pub fn shape_type(s: &Shape) -> i32 {
         Kind::Cylinder { .. } => ty::CYLINDER,
         Kind::Convex { .. } => ty::CONVEX_VERTICES,
         Kind::Translate { .. } => ty::CONVEX_TRANSLATE,
-        Kind::Transform { .. } => ty::CONVEX_TRANSFORM,
+        // Havok reports a plain HkTransformShape (debris, welded bodies) as Transform and
+        // not convex, and the game branches on the type, so keep the two apart.
+        Kind::Transform { convex: true, .. } => ty::CONVEX_TRANSFORM,
+        Kind::Transform { convex: false, .. } => ty::TRANSFORM,
         Kind::List { .. } => ty::LIST,
-        Kind::Grid { .. } => ty::USER0,
+        Kind::Grid(_) | Kind::UniformGrid(_) => ty::BV_TREE,
         Kind::Bv { .. } => ty::BV,
         Kind::StaticCompound { .. } => ty::STATIC_COMPOUND,
         Kind::Mesh { .. } => ty::BV_COMPRESSED_MESH,
-        Kind::Empty { htype } => *htype,
+        Kind::Phantom { .. } => ty::PHANTOM_CALLBACK,
     }
 }
 
-/// Flattens a shape tree into primitives in the space of `pos`/`rot`.
+/// Flattens a shape tree into primitives in the space of `pos`/`rot`. Each primitive
+/// carries the shape key of its child in the root container (NO_KEY for a root that is
+/// no container), which contact events report.
 pub fn flatten(p: *mut Shape, pos: V3, rot: Q, out: &mut Vec<Prim>) {
+    flatten_key(p, pos, rot, NO_KEY, true, out)
+}
+
+fn flatten_key(p: *mut Shape, pos: V3, rot: Q, key: u32, root: bool, out: &mut Vec<Prim>) {
     if p.is_null() {
         return;
     }
@@ -152,7 +171,14 @@ pub fn flatten(p: *mut Shape, pos: V3, rot: Q, out: &mut Vec<Prim>) {
         pos,
         rot,
         radius: s.radius,
+        key,
         geom,
+        sensor: 0,
+    };
+    // Children of the root container get their own key; deeper levels keep the root's.
+    let child_key = |k: u32| if root { k } else { key };
+    let flatten = |c: *mut Shape, pos: V3, rot: Q, k: u32, out: &mut Vec<Prim>| {
+        flatten_key(c, pos, rot, child_key(k), false, out)
     };
     match &s.kind {
         Kind::Box { half } => out.push(prim(Geom::Box { half: *half })),
@@ -160,17 +186,21 @@ pub fn flatten(p: *mut Shape, pos: V3, rot: Q, out: &mut Vec<Prim>) {
             pos,
             rot,
             radius: 0.0,
+            key,
             geom: Geom::Sphere { radius: s.radius },
+            sensor: 0,
         }),
         Kind::Capsule { a, b } => out.push(Prim {
             pos,
             rot,
             radius: 0.0,
+            key,
             geom: Geom::Capsule {
                 a: *a,
                 b: *b,
                 radius: s.radius,
             },
+            sensor: 0,
         }),
         Kind::Cylinder { a, b, cyl_radius } => out.push(prim(Geom::Cylinder {
             a: *a,
@@ -186,27 +216,65 @@ pub fn flatten(p: *mut Shape, pos: V3, rot: Q, out: &mut Vec<Prim>) {
         } => out.push(Prim {
             pos,
             rot,
-            radius: 0.0,
+            radius: s.radius,
+            key,
             geom: Geom::Mesh {
                 vertices: vertices.clone(),
                 triangles: triangles.clone(),
             },
+            sensor: 0,
         }),
-        Kind::Translate { child, t } => flatten(*child, pos + rot * *t, rot, out),
-        Kind::Transform { child, t, q } => flatten(*child, pos + rot * *t, rot * *q, out),
-        Kind::List { children } => children.iter().for_each(|c| flatten(*c, pos, rot, out)),
-        Kind::Grid { blocks, .. } => blocks
-            .iter()
-            .flat_map(|b| &b.0)
-            .for_each(|c| flatten(*c, pos, rot, out)),
-        Kind::Bv { child } => flatten(*child, pos, rot, out),
-        Kind::StaticCompound { instances } => {
-            for (c, m) in instances {
-                let (t, r) = decompose(m);
-                flatten(*c, pos + rot * t, rot * r, out);
+        // Pass-through wrappers keep the key of what they wrap
+        Kind::Translate { child, t } => flatten_key(*child, pos + rot * *t, rot, key, root, out),
+        Kind::Transform { child, t, q, .. } => {
+            flatten_key(*child, pos + rot * *t, rot * *q, key, root, out)
+        }
+        // The bounding volume of a phantom becomes a sensor reporting to the phantom
+        Kind::Bv { bv, child } if is_phantom(*child) => {
+            let from = out.len();
+            flatten_key(*bv, pos, rot, key, root, out);
+            for p in &mut out[from..] {
+                p.sensor = *child as u64;
             }
         }
-        Kind::Empty { .. } => {}
+        Kind::Bv { child, .. } => flatten_key(*child, pos, rot, key, root, out),
+        Kind::List { children } => children
+            .iter()
+            .enumerate()
+            .for_each(|(i, c)| flatten(*c, pos, rot, i as u32, out)),
+        Kind::Grid(g) => {
+            for (e, entry) in g.live() {
+                for (c, child) in entry.shapes.iter().enumerate() {
+                    flatten(*child, pos, rot, crate::grid::GridData::key(e, c), out);
+                }
+            }
+        }
+        Kind::StaticCompound { instances } => {
+            for (i, (c, m)) in instances.iter().enumerate() {
+                let (t, r) = decompose(m);
+                flatten(*c, pos + rot * t, rot * r, i as u32, out);
+            }
+        }
+        // Voxel cells become colliders of their own, see World::sync_voxels
+        Kind::UniformGrid(_) | Kind::Phantom { .. } => {}
+    }
+}
+
+fn is_phantom(p: *mut Shape) -> bool {
+    !p.is_null() && matches!(unsafe { &(*p).kind }, Kind::Phantom { .. })
+}
+
+/// The phantom's enter (or leave) callback
+pub fn phantom_handler(p: *mut Shape, enter: bool) -> Option<PhantomHandler> {
+    match unsafe { &(*p).kind } {
+        Kind::Phantom { enter: e, leave: l } => {
+            if enter {
+                *e
+            } else {
+                *l
+            }
+        }
+        _ => None,
     }
 }
 
@@ -214,16 +282,15 @@ pub fn flatten(p: *mut Shape, pos: V3, rot: Q, out: &mut Vec<Prim>) {
 fn children(s: &Shape) -> Vec<*mut Shape> {
     match &s.kind {
         Kind::List { children } => children.clone(),
-        Kind::Grid { blocks, .. } => blocks.iter().flat_map(|b| b.0.iter().copied()).collect(),
         Kind::StaticCompound { instances } => instances.iter().map(|i| i.0).collect(),
-        Kind::Translate { child, .. } | Kind::Transform { child, .. } | Kind::Bv { child } => {
+        Kind::Translate { child, .. } | Kind::Transform { child, .. } | Kind::Bv { child, .. } => {
             vec![*child]
         }
         _ => vec![],
     }
 }
 
-const NO_KEY: u32 = 0xFFFF_FFFF;
+pub const NO_KEY: u32 = 0xFFFF_FFFF;
 
 unsafe fn shapes_from(ptr: *mut c_void, count: usize) -> Vec<*mut Shape> {
     if ptr.is_null() {
@@ -362,6 +429,7 @@ pub extern "C" fn HkConvexTransformShape_CreateTranslated(
             child: child as *mut Shape,
             t: v3(t),
             q: q(r),
+            convex: true,
         },
         radius,
     )
@@ -384,6 +452,7 @@ pub extern "C" fn HkConvexTransformShape_Create(
             child: child as *mut Shape,
             t,
             q: r,
+            convex: true,
         },
         radius,
     )
@@ -400,6 +469,7 @@ pub extern "C" fn HkTransformShape_CreateWithTranslation(
             child: child as *mut Shape,
             t: v3(t),
             q: q(r),
+            convex: false,
         },
         0.0,
     )
@@ -433,54 +503,30 @@ pub extern "C" fn HkListShape_GetChildByIndex(p: *mut c_void, i: i32) -> *mut c_
 }
 
 #[no_mangle]
-pub extern "C" fn HkGridShape_Create(cell: f32, _policy: i32) -> *mut c_void {
-    new_shape(
-        Kind::Grid {
-            cell: cell as f64,
-            blocks: vec![],
-        },
-        0.0,
-    )
-}
-
-#[no_mangle]
-pub extern "C" fn HkGridShape_AddShapes(
-    p: *mut c_void,
-    shapes: *mut c_void,
-    count: u32,
-    min: Vector3S,
-    max: Vector3S,
-) {
-    let list = unsafe { shapes_from(shapes, count as usize) };
-    if let Kind::Grid { blocks, .. } = unsafe { &mut shape(p).kind } {
-        blocks.push((list, min, max));
-    }
-}
-
-#[no_mangle]
-pub extern "C" fn HkGridShape_GetShapeCount(p: *mut c_void) -> i32 {
-    match unsafe { &shape(p).kind } {
-        Kind::Grid { blocks, .. } => blocks.iter().map(|b| b.0.len() as i32).sum(),
-        _ => 0,
-    }
-}
-
-#[no_mangle]
-pub extern "C" fn HkGridShape_GetCellSize(p: *mut c_void) -> f32 {
-    match unsafe { &shape(p).kind } {
-        Kind::Grid { cell, .. } => *cell as f32,
-        _ => 0.0,
-    }
-}
-
-#[no_mangle]
-pub extern "C" fn HkBvShape_Create(_bv: *mut c_void, child: *mut c_void) -> *mut c_void {
+pub extern "C" fn HkBvShape_Create(bv: *mut c_void, child: *mut c_void) -> *mut c_void {
     new_shape(
         Kind::Bv {
+            bv: bv as *mut Shape,
             child: child as *mut Shape,
         },
         0.0,
     )
+}
+
+#[no_mangle]
+pub extern "C" fn HkBvShape_GetChildShape(p: *mut c_void) -> *mut c_void {
+    match unsafe { &shape(p).kind } {
+        Kind::Bv { child, .. } => *child as *mut c_void,
+        _ => std::ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn HkBvShape_GetBoundingVolumeShape(p: *mut c_void) -> *mut c_void {
+    match unsafe { &shape(p).kind } {
+        Kind::Bv { bv, .. } => *bv as *mut c_void,
+        _ => std::ptr::null_mut(),
+    }
 }
 
 #[no_mangle]
@@ -543,43 +589,12 @@ pub extern "C" fn HkBvCompressedMeshShape_CreateUnsafe(
 }
 
 #[no_mangle]
-pub extern "C" fn HkUniformGridShape_Create(_args: HkUniformGridShapeArgsPOD) -> *mut c_void {
-    new_shape(Kind::Empty { htype: ty::USER0 }, 0.0)
-}
-
-#[no_mangle]
-pub extern "C" fn HkUniformGridShape_GetShapeCount(_p: *mut c_void) -> i32 {
-    0
-}
-
-#[no_mangle]
-pub extern "C" fn HkUniformGridShape_GetMissingCellsInRange(
-    _p: *mut c_void,
-    _min: Vector3,
-    _max: Vector3,
-    _n: i32,
-    _buf: *mut c_void,
-) -> i32 {
-    0
-}
-
-#[no_mangle]
-pub extern "C" fn HkUniformGridShape_GetHitsAndClear(_p: *mut c_void) -> i32 {
-    0
-}
-
-#[no_mangle]
 pub extern "C" fn HkPhantomCallbackShape_Create(
-    _enter: *mut c_void,
-    _leave: *mut c_void,
+    enter: Option<PhantomHandler>,
+    leave: Option<PhantomHandler>,
     _delete: *mut c_void,
 ) -> *mut c_void {
-    new_shape(
-        Kind::Empty {
-            htype: ty::PHANTOM_CALLBACK,
-        },
-        0.0,
-    )
+    new_shape(Kind::Phantom { enter, leave }, 0.0)
 }
 
 // ---- queries ----
@@ -608,7 +623,8 @@ pub extern "C" fn HkShape_IsConvex(p: *mut c_void) -> i32 {
 
 #[no_mangle]
 pub extern "C" fn HkShape_IsContainer(p: *mut c_void) -> i32 {
-    !children(unsafe { shape(p) }).is_empty() as i32
+    let s = unsafe { shape(p) };
+    (matches!(s.kind, Kind::UniformGrid(_) | Kind::Grid(_)) || !children(s).is_empty()) as i32
 }
 
 #[no_mangle]
@@ -647,7 +663,7 @@ pub extern "C" fn HkShape_SetUserData(p: *mut c_void, value: u64) {
 
 #[no_mangle]
 pub extern "C" fn HkShape_GetContainer(p: *mut c_void) -> *mut c_void {
-    if p.is_null() || children(unsafe { shape(p) }).is_empty() {
+    if p.is_null() || HkShape_IsContainer(p) == 0 {
         std::ptr::null_mut()
     } else {
         p
@@ -656,6 +672,9 @@ pub extern "C" fn HkShape_GetContainer(p: *mut c_void) -> *mut c_void {
 
 #[no_mangle]
 pub extern "C" fn HkShapeContainer_GetFirstKey(p: *mut c_void) -> u32 {
+    if let Some(g) = unsafe { crate::grid::grid(p) } {
+        return g.key_from(0);
+    }
     if children(unsafe { shape(p) }).is_empty() {
         NO_KEY
     } else {
@@ -665,6 +684,13 @@ pub extern "C" fn HkShapeContainer_GetFirstKey(p: *mut c_void) -> u32 {
 
 #[no_mangle]
 pub extern "C" fn HkShapeContainer_GetNextKey(p: *mut c_void, key: u32) -> u32 {
+    if let Some(g) = unsafe { crate::grid::grid(p) } {
+        return if key == NO_KEY {
+            NO_KEY
+        } else {
+            g.key_from(key + 1)
+        };
+    }
     if (key as usize + 1) < children(unsafe { shape(p) }).len() {
         key + 1
     } else {
@@ -674,6 +700,13 @@ pub extern "C" fn HkShapeContainer_GetNextKey(p: *mut c_void, key: u32) -> u32 {
 
 #[no_mangle]
 pub extern "C" fn HkShapeContainer_GetShape(p: *mut c_void, key: u32) -> *mut c_void {
+    if let Kind::UniformGrid(g) = unsafe { &shape(p).kind } {
+        let g = g.lock().unwrap();
+        return g.cells.get(&g.cell_of_key(key)).copied().unwrap_or(0) as *mut c_void;
+    }
+    if let Some(g) = unsafe { crate::grid::grid(p) } {
+        return g.child(key).unwrap_or(std::ptr::null_mut()) as *mut c_void;
+    }
     children(unsafe { shape(p) })
         .get(key as usize)
         .copied()
@@ -682,6 +715,13 @@ pub extern "C" fn HkShapeContainer_GetShape(p: *mut c_void, key: u32) -> *mut c_
 
 #[no_mangle]
 pub extern "C" fn HkShapeContainer_IsShapeKeyValid(p: *mut c_void, key: u32) -> i32 {
+    if let Kind::UniformGrid(g) = unsafe { &shape(p).kind } {
+        let g = g.lock().unwrap();
+        return g.cells.get(&g.cell_of_key(key)).is_some_and(|c| *c != 0) as i32;
+    }
+    if let Some(g) = unsafe { crate::grid::grid(p) } {
+        return g.child(key).is_some() as i32;
+    }
     ((key as usize) < children(unsafe { shape(p) }).len()) as i32
 }
 
@@ -841,4 +881,82 @@ pub extern "C" fn HkInertiaTensorComputer_CombineMassPropertiesInstance(
             inertia_tensor: it,
         },
     );
+}
+
+/// Corners of the AABB of a primitive in its parent's space
+fn prim_aabb(p: &Prim) -> (V3, V3) {
+    let pts: Vec<V3> = match &p.geom {
+        Geom::Box { half } => (0..8)
+            .map(|i| {
+                V3::new(
+                    if i & 1 == 0 { -half.x } else { half.x },
+                    if i & 2 == 0 { -half.y } else { half.y },
+                    if i & 4 == 0 { -half.z } else { half.z },
+                )
+            })
+            .collect(),
+        Geom::Sphere { .. } => vec![V3::ZERO],
+        Geom::Capsule { a, b, .. } | Geom::Cylinder { a, b, .. } => vec![*a, *b],
+        Geom::Convex { points } => points.clone(),
+        Geom::Mesh { vertices, .. } => vertices.clone(),
+    };
+    let grow = p.radius
+        + match &p.geom {
+            Geom::Sphere { radius }
+            | Geom::Capsule { radius, .. }
+            | Geom::Cylinder { radius, .. } => *radius,
+            _ => 0.0,
+        };
+    let (mut lo, mut hi) = (V3::splat(f64::MAX), V3::splat(f64::MIN));
+    for q in pts {
+        let w = p.pos + p.rot * q;
+        lo = lo.min(w);
+        hi = hi.max(w);
+    }
+    (lo - V3::splat(grow), hi + V3::splat(grow))
+}
+
+#[no_mangle]
+pub extern "C" fn HkShape_GetLocalAABB(
+    p: *mut c_void,
+    tolerance: f32,
+    out_min: *mut c_void,
+    out_max: *mut c_void,
+) {
+    if p.is_null() {
+        return;
+    }
+    let (mut lo, mut hi) = match unsafe { &shape(p).kind } {
+        Kind::UniformGrid(g) => {
+            let g = g.lock().unwrap();
+            let c = g.count;
+            (
+                V3::ZERO,
+                V3::new(c[0] as f64, c[1] as f64, c[2] as f64) * g.size,
+            )
+        }
+        _ => {
+            let mut prims = vec![];
+            flatten(p as *mut Shape, V3::ZERO, Q::IDENTITY, &mut prims);
+            if prims.is_empty() {
+                (V3::ZERO, V3::ZERO)
+            } else {
+                prims.iter().map(prim_aabb).fold(
+                    (V3::splat(f64::MAX), V3::splat(f64::MIN)),
+                    |(l, h), (a, b)| (l.min(a), h.max(b)),
+                )
+            }
+        }
+    };
+    lo -= V3::splat(tolerance as f64);
+    hi += V3::splat(tolerance as f64);
+    out(out_min, to_v3(lo));
+    out(out_max, to_v3(hi));
+}
+
+/// Havok's default convex radius; HkConvexShape reads it once for the shapes the game
+/// builds with the default
+#[no_mangle]
+pub extern "C" fn HkConvexShape_GetDefaultConvexRadius() -> f32 {
+    0.05
 }

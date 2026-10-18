@@ -30,8 +30,7 @@ pub enum Value {
     Int(i64),
     Real(f32),
     Vec(Vec<f32>),
-    /// A string; no shape field uses one, so only the reader's string table keeps it
-    Str,
+    Str(Option<String>),
     Ref(usize),
     Obj(Box<Object>),
     List(Vec<Value>),
@@ -209,10 +208,7 @@ impl<'a> Reader<'a> {
                 let c = self.class_by_name(mclass.unwrap_or_default())?;
                 Value::Obj(Box::new(self.body(c)?))
             }
-            CSTRING => {
-                self.string()?;
-                Value::Str
-            }
+            CSTRING => Value::Str(self.string()?),
             VOID => Value::Int(0),
             _ => return Err(format!("unknown type {basic}")),
         })
@@ -481,6 +477,7 @@ impl Reader<'_> {
                     child: child(o)?,
                     t: V3::new(t[0] as f64, t[1] as f64, t[2] as f64),
                     q,
+                    convex: true,
                 },
                 r,
             )
@@ -544,7 +541,219 @@ impl Reader<'_> {
     }
 }
 
-pub fn load(data: &[u8]) -> R<Vec<*mut Shape>> {
+/// A rigid body of an hkpPhysicsSystem (the character ragdoll)
+pub struct SystemBody {
+    pub name: String,
+    pub shape: *mut Shape,
+    pub pos: V3,
+    pub rot: Q,
+    pub com: V3,
+    pub mass: f64,
+    pub inertia: V3,
+    pub friction: f64,
+    pub restitution: f64,
+    pub angular_damping: f64,
+}
+
+pub enum JointType {
+    Ragdoll,
+    Hinge,
+    LimitedHinge,
+}
+
+/// A constraint of an hkpPhysicsSystem between bodies `a` and `b`, with its frame in each
+pub struct SystemJoint {
+    pub ty: JointType,
+    pub a: usize,
+    pub b: usize,
+    pub fa: (V3, Q),
+    pub fb: (V3, Q),
+    /// Ragdoll: twist (min, max), cone max, planes (min, max). Limited hinge: the angle
+    /// (min, max) in the twist slot. Radians; a limit the file leaves out is 0.
+    pub limits: JointLimits,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct JointLimits {
+    pub twist: (f64, f64),
+    pub cone: f64,
+    pub planes: (f64, f64),
+}
+
+pub struct System {
+    pub name: String,
+    pub bodies: Vec<SystemBody>,
+    pub joints: Vec<SystemJoint>,
+}
+
+/// hkTransform: three rotation columns, then the translation, as 16 floats
+fn transform(v: Option<&Value>) -> (V3, Q) {
+    match v {
+        Some(Value::Vec(f)) if f.len() >= 16 => {
+            let col = |i: usize| V3::new(f[i * 4] as f64, f[i * 4 + 1] as f64, f[i * 4 + 2] as f64);
+            let m = rapier3d_f64::glamx::DMat3::from_cols(col(0), col(1), col(2));
+            (col(3), Q::from_mat3(&m).normalize())
+        }
+        _ => (V3::ZERO, Q::IDENTITY),
+    }
+}
+
+impl Reader<'_> {
+    fn field<'b>(&'b self, o: &'b Object, path: &[&str]) -> Option<&'b Value> {
+        let (last, objs) = path.split_last()?;
+        let mut o = o;
+        for name in objs {
+            o = self.deref(o.fields.get(*name))?;
+        }
+        o.fields.get(*last)
+    }
+
+    fn system(&self) -> R<System> {
+        let root = self.objects.first().ok_or("empty file")?;
+        let nvs = list(
+            root.fields
+                .get("namedVariants")
+                .cloned()
+                .ok_or("no variants")?,
+        );
+        for nv in nvs {
+            let Value::Obj(nv) = nv else { continue };
+            let Some(data) = self.deref(nv.fields.get("variant")) else {
+                continue;
+            };
+            if !self.is_a(data, "hkpPhysicsData") {
+                continue;
+            }
+            let systems = list(data.fields.get("systems").cloned().ok_or("no systems")?);
+            let sys = self.deref(systems.first()).ok_or("no system")?;
+            let name = match sys.fields.get("name") {
+                Some(Value::Str(Some(n))) => n.clone(),
+                _ => String::new(),
+            };
+            let refs = list(sys.fields.get("rigidBodies").cloned().ok_or("no bodies")?);
+            let mut bodies = vec![];
+            for r in &refs {
+                let rb = self.deref(Some(r)).ok_or("no rigid body")?;
+                let shape = self.shape(
+                    self.deref(self.field(rb, &["collidable", "shape"]))
+                        .ok_or("no shape")?,
+                )?;
+                let (pos, rot) = transform(self.field(rb, &["motion", "motionState", "transform"]));
+                let swept = match self.field(rb, &["motion", "motionState", "sweptTransform"]) {
+                    Some(Value::List(l)) => l.clone(),
+                    _ => vec![],
+                };
+                let inv = match self.field(rb, &["motion", "inertiaAndMassInv"]) {
+                    Some(Value::Vec(f)) => [f[0], f[1], f[2], f[3]].map(|x| x as f64),
+                    _ => [1.0; 4],
+                };
+                let recip = |x: f64| if x > 0.0 { 1.0 / x } else { 0.0 };
+                bodies.push(SystemBody {
+                    name: match rb.fields.get("name") {
+                        Some(Value::Str(Some(n))) => n.clone(),
+                        _ => String::new(),
+                    },
+                    shape,
+                    pos,
+                    rot,
+                    com: vec3(swept.get(4)),
+                    mass: recip(inv[3]),
+                    inertia: V3::new(recip(inv[0]), recip(inv[1]), recip(inv[2])),
+                    friction: real(self.field(rb, &["material", "friction"])),
+                    restitution: real(self.field(rb, &["material", "restitution"])),
+                    angular_damping: real(
+                        self.field(rb, &["motion", "motionState", "angularDamping"]),
+                    ),
+                });
+            }
+            let index = |v: &Value| match v {
+                Value::Ref(i) => refs
+                    .iter()
+                    .position(|r| matches!(r, Value::Ref(j) if j == i)),
+                _ => None,
+            };
+            let mut joints = vec![];
+            for c in list(
+                sys.fields
+                    .get("constraints")
+                    .cloned()
+                    .unwrap_or(Value::List(vec![])),
+            ) {
+                let Some(c) = self.deref(Some(&c)) else {
+                    continue;
+                };
+                let ents = list(
+                    c.fields
+                        .get("entities")
+                        .cloned()
+                        .unwrap_or(Value::List(vec![])),
+                );
+                let (Some(a), Some(b)) =
+                    (ents.first().and_then(index), ents.get(1).and_then(index))
+                else {
+                    continue;
+                };
+                let Some(data) = self.deref(c.fields.get("data")) else {
+                    continue;
+                };
+                let ty = if self.is_a(data, "hkpRagdollConstraintData") {
+                    JointType::Ragdoll
+                } else if self.is_a(data, "hkpLimitedHingeConstraintData") {
+                    JointType::LimitedHinge
+                } else if self.is_a(data, "hkpHingeConstraintData") {
+                    JointType::Hinge
+                } else {
+                    continue;
+                };
+                let real = |atom: &str, name: &str| match self.field(data, &["atoms", atom, name]) {
+                    Some(Value::Real(v)) => *v as f64,
+                    _ => 0.0,
+                };
+                let limits = match ty {
+                    JointType::Ragdoll => JointLimits {
+                        twist: (
+                            real("twistLimit", "minAngle"),
+                            real("twistLimit", "maxAngle"),
+                        ),
+                        cone: real("coneLimit", "maxAngle"),
+                        planes: (
+                            real("planesLimit", "minAngle"),
+                            real("planesLimit", "maxAngle"),
+                        ),
+                    },
+                    JointType::LimitedHinge => JointLimits {
+                        twist: (real("angLimit", "minAngle"), real("angLimit", "maxAngle")),
+                        ..Default::default()
+                    },
+                    JointType::Hinge => JointLimits::default(),
+                };
+                joints.push(SystemJoint {
+                    ty,
+                    a,
+                    b,
+                    fa: transform(self.field(data, &["atoms", "transforms", "transformA"])),
+                    fb: transform(self.field(data, &["atoms", "transforms", "transformB"])),
+                    limits,
+                });
+            }
+            return Ok(System {
+                name,
+                bodies,
+                joints,
+            });
+        }
+        Err("no physics system".into())
+    }
+}
+
+/// Reads the physics system (bodies and constraints) of a tagfile, as the ragdoll loads it
+pub fn load_system(data: &[u8]) -> R<System> {
+    let mut r = reader(data);
+    r.read()?;
+    r.system()
+}
+
+fn reader(data: &[u8]) -> Reader<'_> {
     let mut r = Reader {
         d: data,
         p: 0,
@@ -557,17 +766,13 @@ pub fn load(data: &[u8]) -> R<Vec<*mut Shape>> {
         parent: 0,
         members: vec![],
     }); // index 0 is "none"
-    r.read()?;
-    r.body_shapes()
+    r
 }
 
-/// HavokWrapper's HkManagedIntermediateBuffer.Native (Pack = 1)
-#[repr(C, packed)]
-struct IntermediateBuffer {
-    buffer: *mut c_void,
-    capacity: i32,
-    size: i32,
-    unmanaged: u8,
+pub fn load(data: &[u8]) -> R<Vec<*mut Shape>> {
+    let mut r = reader(data);
+    r.read()?;
+    r.body_shapes()
 }
 
 #[no_mangle]
@@ -588,29 +793,64 @@ pub extern "C" fn HkShapeLoader_LoadShapesListFromBuffer(
             return 0;
         }
     };
-    let b = unsafe { &mut *(buf as *mut IntermediateBuffer) };
-    let need = shapes.len() * std::mem::size_of::<*mut Shape>();
-    let target = if need as i32 <= b.capacity {
-        b.buffer as *mut *mut Shape
-    } else {
-        b.unmanaged = 1;
-        Box::into_raw(shapes.clone().into_boxed_slice()) as *mut *mut Shape
-    };
-    unsafe { std::ptr::copy_nonoverlapping(shapes.as_ptr(), target, shapes.len()) };
-    b.buffer = target as *mut c_void;
-    b.size = need as i32;
+    crate::grid::write_shapes(buf, &shapes);
     1
-}
-
-#[no_mangle]
-pub extern "C" fn HkIntermediateBuffer_ReleaseUnmanaged(_p: *mut c_void) {
-    // The boxed slice's length isn't known here; leaked on purpose (rare: over 8 shapes).
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::shapes::shape_type;
+
+    /// The astronaut ragdoll, when the game is installed in Steam's default place: the
+    /// bodies and constraints the Python reader of spike 3 finds.
+    #[test]
+    fn reads_the_astronaut_ragdoll() {
+        let path = std::path::Path::new(&std::env::var("HOME").unwrap()).join(
+            ".steam/steam/steamapps/common/SpaceEngineers/Content/Models/Characters/Astronaut/SE_astronaut.hkt",
+        );
+        let Ok(data) = std::fs::read(path) else {
+            return;
+        };
+        let sys = load_system(&data).unwrap();
+        assert_eq!(sys.bodies.len(), 17);
+        assert_eq!(sys.joints.len(), 16);
+        assert_eq!(sys.bodies[0].name, "Ragdoll_SE_rig_Pelvis001");
+        assert!(sys
+            .bodies
+            .iter()
+            .all(|b| b.mass > 0.0 && !b.shape.is_null()));
+        assert!(
+            (sys.bodies[0].pos.y - 0.938).abs() < 0.01,
+            "{:?}",
+            sys.bodies[0].pos
+        );
+        let ragdolls = sys
+            .joints
+            .iter()
+            .filter(|j| matches!(j.ty, JointType::Ragdoll))
+            .count();
+        assert_eq!(ragdolls, 8);
+        // The first ragdoll joint (the spine): twist +-10 degrees, a 40 degree cone and
+        // planes up to 40 degrees on one side
+        let j = sys
+            .joints
+            .iter()
+            .find(|j| matches!(j.ty, JointType::Ragdoll))
+            .unwrap();
+        assert!((j.limits.twist.1 - 0.1745).abs() < 1e-3, "{:?}", j.limits);
+        assert!((j.limits.cone - 0.6981).abs() < 1e-3, "{:?}", j.limits);
+        let knee = sys
+            .joints
+            .iter()
+            .find(|j| matches!(j.ty, JointType::LimitedHinge))
+            .unwrap();
+        assert!(
+            knee.limits.twist.0 < 0.0 && knee.limits.twist.1 > 0.0,
+            "{:?}",
+            knee.limits
+        );
+    }
 
     /// Shape types per file against the Havok oracle output of spike 3 (havok.jsonl),
     /// when the cached blobs exist on this machine.
