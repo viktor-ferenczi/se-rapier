@@ -1,7 +1,7 @@
 """In-game comparison rig for havok-shim (SE1-0292).
 
 Runs an isolated headless Pulsar client (slot rules of the workspace's
-notes/parallel-test-work) on the Remote suite's Earth planet world, with either the
+testing/parallel-test-work) on the Remote suite's Earth planet world, with either the
 game's Havok (LinuxCompat's own libHavok.so) or a havok-shim build swapped into the
 instance's LinuxCompat copy, and lets the RapierProbe test plugin (tests/probe) run its
 scenarios. Results land in OUT: probe.tsv, probe.log, the game log and the launch log.
@@ -10,7 +10,9 @@ scenarios. Results land in OUT: probe.tsv, probe.log, the game log and the launc
         SCENARIOS=drop_small,drop_large OUT=<dir> \\
         ~/ws/se/se1/plugins/remote/skills/se-remote/.venv/bin/python tests/rig.py
 
-ENGINE=havok runs the real Havok. The client renders headless (injected input needs
+ENGINE=havok runs the real Havok. On a host without the workspace, PARALLEL, NEW_INSTANCE,
+BASE_PULSAR and REMOTE_REPO point at copies of the slot scripts, the instance script, a
+Pulsar folder to copy and the Remote plugin. The client renders headless (injected input needs
 frames) unless NO_RENDER=1. Built from the SE1-0056 spike 1 rig.
 """
 
@@ -31,7 +33,14 @@ from pathlib import Path
 HOME = Path.home()
 HERE = Path(__file__).resolve().parent
 WORKSPACE = Path(os.environ.get("SE_WORKSPACE", HOME / "ws/se"))
-PARALLEL = Path(os.environ.get("PARALLEL", WORKSPACE / "notes/parallel-test-work"))
+PARALLEL = Path(os.environ.get("PARALLEL", WORKSPACE / "testing/parallel-test-work"))
+NEW_INSTANCE = Path(
+    os.environ.get(
+        "NEW_INSTANCE",
+        WORKSPACE / "testing/pulsar-dev-instances/new-pulsar-instance.sh",
+    )
+)
+BASE_PULSAR = Path(os.environ.get("BASE_PULSAR", HOME / ".config/Pulsar"))
 REMOTE_REPO = Path(os.environ.get("REMOTE_REPO", WORKSPACE / "se1/plugins/remote"))
 EXTRA_ARGS = os.environ.get("EXTRA_ARGS", "").split()
 
@@ -139,9 +148,9 @@ def setup() -> None:
     if not LAUNCHER.exists():
         subprocess.run(
             [
-                str(WORKSPACE / "notes/pulsar-dev-instances/new-pulsar-instance.sh"),
+                str(NEW_INSTANCE),
                 str(PULSAR),
-                str(HOME / ".config/Pulsar"),
+                str(BASE_PULSAR),
             ],
             check=True,
             stdout=subprocess.DEVNULL,
