@@ -1191,6 +1191,24 @@ fn rebuild(e: *mut c_void, f: impl FnOnce(&mut Body)) {
     }
 }
 
+/// Damping changes in place: a rebuilt body would lose its contacts, and Rapier would
+/// ignore impulses until its next step computed the new body's world inertia (wheels
+/// braking and driving every frame)
+fn set_damping(e: *mut c_void, f: impl FnOnce(&mut Body)) {
+    let _g = lock();
+    let b = unsafe { body(e) };
+    f(b);
+    if in_step() {
+        defer(move || set_damping(e, no_change));
+        return;
+    }
+    if let (Some(id), false) = (b.backend_id, b.world.is_null()) {
+        let w = unsafe { &mut *b.world };
+        w.backend
+            .set_damping(id, b.linear_damping, b.angular_damping);
+    }
+}
+
 fn impulse(e: *mut c_void, imp: V3, point: Option<V3>, angular: bool) {
     defer_in_step!(impulse(e, imp, point, angular));
     let _g = lock();
@@ -1427,7 +1445,7 @@ pub extern "C" fn HkRigidBody_SetLayer(e: *mut c_void, l: i32) {
 
 #[no_mangle]
 pub extern "C" fn HkRigidBody_SetLinearDamping(e: *mut c_void, v: f32) {
-    rebuild(e, |b| b.linear_damping = v as f64)
+    set_damping(e, |b| b.linear_damping = v as f64)
 }
 
 #[no_mangle]
@@ -1437,7 +1455,7 @@ pub extern "C" fn HkRigidBody_GetLinearDamping(e: *mut c_void) -> f32 {
 
 #[no_mangle]
 pub extern "C" fn HkRigidBody_SetAngularDamping(e: *mut c_void, v: f32) {
-    rebuild(e, |b| b.angular_damping = v as f64)
+    set_damping(e, |b| b.angular_damping = v as f64)
 }
 
 #[no_mangle]

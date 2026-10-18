@@ -168,6 +168,8 @@ pub trait Backend: Send {
     fn remove_body(&mut self, id: u64);
     fn set_pose(&mut self, id: u64, pos: V3, rot: Q);
     fn set_velocity(&mut self, id: u64, lin: V3, ang: V3);
+    /// Linear and angular damping
+    fn set_damping(&mut self, id: u64, lin: f64, ang: f64);
     fn apply_impulse(&mut self, id: u64, impulse: V3, point: Option<V3>);
     fn apply_angular_impulse(&mut self, id: u64, impulse: V3);
     /// A force kept for the next step only (gravity actions)
@@ -687,6 +689,17 @@ impl Backend for RapierBackend {
                 b.set_next_kinematic_position(Pose::from_parts(pos, rot));
             }
             b.set_position(Pose::from_parts(pos, rot), true);
+        }
+    }
+
+    fn set_damping(&mut self, id: u64, lin: f64, ang: f64) {
+        if let Some(b) = self
+            .bodies
+            .get(&id)
+            .and_then(|e| self.w.bodies.get_mut(e.handle))
+        {
+            b.set_linear_damping(lin);
+            b.set_angular_damping(ang);
         }
     }
 
