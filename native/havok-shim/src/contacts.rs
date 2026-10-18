@@ -140,6 +140,9 @@ pub struct Pair {
     capped_step: u64,
     /// Capped at an earlier step: only an impact's first step is capped
     capped_before: bool,
+    /// A body left the world and the pair's collision removed events fired then
+    /// (`end_collisions`); it waits to be dropped with the lingering pairs
+    ended: bool,
     cap: (f64, V3),
 }
 
@@ -257,6 +260,7 @@ fn new_pair(a: *mut Body, b: *mut Body, step: u64, mat: &Material) -> Box<Pair> 
         break_now: false,
         capped_step: 0,
         capped_before: false,
+        ended: false,
         cap: (0.0, V3::ZERO),
     })
 }
@@ -375,6 +379,7 @@ impl ContactHook for Hook<'_> {
         }
         let mut c = self.contacts.borrow_mut();
         let step = c.step;
+        c.drop_ended(key(a, b));
         let pair = c
             .pairs
             .entry(key(a, b))
@@ -537,6 +542,7 @@ impl Contacts {
                 enabled: true,
                 wheel: false,
             };
+            self.drop_ended(key(a, b));
             let pair = self.pairs.entry(key(a, b)).or_insert_with(|| {
                 let mut p = new_pair(a, b, step, &mat);
                 p.fresh = true;
@@ -603,6 +609,28 @@ impl Contacts {
             .filter(|p| p.capped_step == self.step)
             .map(|p| (p.a, p.b, p.normal * p.cap.0, p.cap.1))
             .collect()
+    }
+
+    /// Ends the pairs of a body that leaves the world, for `end_collisions`. The pairs stay
+    /// in the map until they linger out: events of this step may still point at them.
+    /// Caller holds BIG.
+    pub fn end_pairs_of(&mut self, b: *mut Body) -> Vec<*mut Pair> {
+        self.pairs
+            .values_mut()
+            .filter(|p| !p.ended && (p.a == b || p.b == b))
+            .map(|p| {
+                p.ended = true;
+                &mut **p as *mut Pair
+            })
+            .collect()
+    }
+
+    /// A body that left the world and came back starts a new pair (its collision added
+    /// event fires again). Only between steps' events: those may point at the pair.
+    fn drop_ended(&mut self, k: (usize, usize)) {
+        if self.pairs.get(&k).is_some_and(|p| p.ended) {
+            self.pairs.remove(&k);
+        }
     }
 
     /// Drops the pairs that stopped touching. Caller holds BIG.
@@ -705,7 +733,7 @@ impl Jobs {
             pair.props.potential = 0;
         }
         for k in &self.removed {
-            if let Some(p) = contacts.pairs.get_mut(k) {
+            if let Some(p) = contacts.pairs.get_mut(k).filter(|p| !p.ended) {
                 fire_collision(p, false);
             }
         }
@@ -1139,3 +1167,13 @@ pub extern "C" fn HkBreakOffPoints_Get(p: *mut c_void, i: i32, info: *mut c_void
 
 #[no_mangle]
 pub extern "C" fn HkWorld_AddWorldExtension(_w: *mut c_void, _ext: *mut c_void) {}
+
+/// Havok ends a body's collisions when it leaves the world: the collision removed events
+/// of its pairs fire right away, not after the pairs linger (by then the game may have
+/// disposed of the body, and MyWheel's handler failed on it). Call without BIG: the
+/// listeners call back into the shim.
+pub fn end_collisions(pairs: Vec<*mut Pair>) {
+    for p in pairs {
+        fire_collision(unsafe { &mut *p }, false);
+    }
+}

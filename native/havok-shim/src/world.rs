@@ -739,13 +739,17 @@ pub fn pose(e: *mut c_void) -> (V3, Q) {
 #[no_mangle]
 pub extern "C" fn HkWorld_RemoveEntity(w: *mut c_void, e: *mut c_void) {
     defer_in_step!(HkWorld_RemoveEntity(w, e));
-    let _g = lock();
-    let (wd, b) = unsafe { (world(w), body(e)) };
-    wd.remove(b);
-    wd.bodies.retain(|x| *x != e as *mut Body);
-    b.world = std::ptr::null_mut();
-    b.mem.world = std::ptr::null_mut();
-    b.mem.island = std::ptr::null();
+    let pairs = {
+        let _g = lock();
+        let (wd, b) = unsafe { (world(w), body(e)) };
+        wd.remove(b);
+        wd.bodies.retain(|x| *x != e as *mut Body);
+        b.world = std::ptr::null_mut();
+        b.mem.world = std::ptr::null_mut();
+        b.mem.island = std::ptr::null();
+        wd.contacts.end_pairs_of(e as *mut Body)
+    };
+    crate::contacts::end_collisions(pairs);
 }
 
 #[no_mangle]
