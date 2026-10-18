@@ -224,6 +224,10 @@ def main() -> None:
         ]
         + [f"'{a}'" for a in args]
     )
+    pulsar_log = PULSAR / "Legacy/info.log"
+    log_start = (
+        len(pulsar_log.read_text(errors="replace")) if pulsar_log.exists() else 0
+    )
     process = subprocess.Popen(
         ["bash", "-ic", command],
         cwd=PULSAR,
@@ -257,6 +261,11 @@ def main() -> None:
         log = OUT / "probe.log"
         deadline = time.monotonic() + TIMEOUT
         while time.monotonic() < deadline:
+            text = pulsar_log.read_text(errors="replace") if pulsar_log.exists() else ""
+            # Pulsar may start a new log
+            if "Failed to build" in text[log_start if len(text) >= log_start else 0 :]:
+                print("[rig] a plugin failed to build, see Legacy/info.log", flush=True)
+                break
             if process.poll() is not None:
                 print(f"[rig] client exited ({process.returncode})", flush=True)
                 break

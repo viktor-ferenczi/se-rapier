@@ -328,6 +328,7 @@ public static class Scenarios
             "wake" => new Wake(),
             _ when name.StartsWith("rover") => new Rover(name),
             "respawnrover" => new Rover(name, "RespawnRover"),
+            "rotor" => new Rotor(),
             _ when name.StartsWith("in_") => new Inside(name),
             _ when name.StartsWith("ramp") => new Ramp(double.Parse(name.Substring(4))),
             _ => null,
@@ -845,6 +846,152 @@ public static class Scenarios
         {
             foreach (var s in Grids[0].GetFatBlocks().OfType<MyMotorSuspension>())
                 s.TopGrid?.Close();
+            base.Cleanup();
+        }
+    }
+
+    // A large rotor on a static 3x1x3 base with a battery: 5 rpm (4 s), limits of -30 to
+    // 150 degrees (4 s more at 5 rpm), -10 rpm (4 s), no limits at 30 rpm (4 s), then
+    // switched off with a braking torque of 1000 (4 s). Logs the angle the rotor block
+    // reports and how far its head actually turned about the rotor's axis.
+    private class Rotor : Scenario
+    {
+        protected override double Duration => 22;
+        private MyMotorStator stator;
+        private Vector3D startForward;
+        private double turned,
+            lastHeading,
+            nextLog;
+        private string phase = "";
+
+        private static readonly System.Reflection.PropertyInfo ConstraintOf = AccessTools.Property(
+            typeof(MyMechanicalConnectionBlockBase),
+            "Constraint"
+        );
+
+        protected override MyEntity Tracked => stator?.TopGrid ?? (MyEntity)Grids[0];
+
+        protected override void Setup()
+        {
+            var ob = new MyObjectBuilder_CubeGrid
+            {
+                GridSizeEnum = MyCubeSize.Large,
+                IsStatic = true,
+                PersistentFlags =
+                    MyPersistentEntityFlags2.InScene | MyPersistentEntityFlags2.CastShadows,
+                DisplayName = "Probe" + Name,
+            };
+            for (var x = -1; x <= 1; x++)
+            for (var z = -1; z <= 1; z++)
+                ob.CubeBlocks.Add(
+                    new MyObjectBuilder_CubeBlock
+                    {
+                        SubtypeName = "LargeBlockArmorBlock",
+                        Min = new SerializableVector3I(x, 0, z),
+                    }
+                );
+            ob.CubeBlocks.Add(
+                new MyObjectBuilder_BatteryBlock
+                {
+                    SubtypeName = "LargeBlockBatteryBlock",
+                    Min = new SerializableVector3I(1, 1, 1),
+                    CurrentStoredPower = 3f,
+                    Enabled = true,
+                }
+            );
+            ob.CubeBlocks.Add(
+                new MyObjectBuilder_MotorStator
+                {
+                    SubtypeName = "LargeStator",
+                    Min = new SerializableVector3I(0, 1, 0),
+                    Enabled = true,
+                }
+            );
+            var forward = Vector3D.Cross(Tangent, Up);
+            ob.PositionAndOrientation = new MyPositionAndOrientation(Surface + Up * 3, forward, Up);
+            MyAPIGateway.Entities.RemapObjectBuilder(ob);
+            var grid = (MyCubeGrid)MyEntities.CreateFromObjectBuilderAndAdd(ob, false);
+            Grids.Add(grid);
+            stator = grid.GetFatBlocks().OfType<MyMotorStator>().First();
+            AccessTools
+                .Method(typeof(MyMechanicalConnectionBlockBase), "CreateTopPartAndAttach")
+                .Invoke(
+                    stator,
+                    new object[]
+                    {
+                        MySession.Static.LocalPlayerId,
+                        MyMechanicalConnectionBlockBase.MyTopBlockSize.Normal,
+                        true,
+                    }
+                );
+        }
+
+        /// The head's forward about the rotor axis, in degrees from the start
+        private double Heading()
+        {
+            var axis = stator.WorldMatrix.Up;
+            var f = Vector3D.Reject(stator.TopGrid.WorldMatrix.Forward, axis);
+            var side = Vector3D.Cross(axis, startForward);
+            return Math.Atan2(Vector3D.Dot(f, side), Vector3D.Dot(f, startForward)) * 180 / Math.PI;
+        }
+
+        protected override void Step(double t)
+        {
+            var api = (Sandbox.ModAPI.IMyMotorStator)stator;
+            if (stator.TopGrid == null)
+                return;
+            if (startForward == Vector3D.Zero)
+            {
+                startForward = Vector3D.Reject(
+                    stator.TopGrid.WorldMatrix.Forward,
+                    stator.WorldMatrix.Up
+                );
+                lastHeading = 0;
+            }
+            var h = Heading();
+            turned += ((h - lastHeading + 540) % 360) - 180;
+            lastHeading = h;
+            string name;
+            if (t < 2)
+                (name, api.TargetVelocityRPM) = ("settle", 0);
+            else if (t < 6)
+                (name, api.TargetVelocityRPM) = ("turn", 5);
+            else if (t < 10)
+            {
+                name = "limits";
+                api.UpperLimitDeg = 150;
+                api.LowerLimitDeg = -30;
+            }
+            else if (t < 14)
+                (name, api.TargetVelocityRPM) = ("back", -10);
+            else if (t < 18)
+            {
+                name = "spin";
+                api.UpperLimitDeg = float.MaxValue;
+                api.LowerLimitDeg = float.MinValue;
+                api.TargetVelocityRPM = 30;
+            }
+            else
+            {
+                name = "brake";
+                api.BrakingTorque = 1000;
+                api.Enabled = false;
+            }
+            if (name != phase || t >= nextLog)
+            {
+                phase = name;
+                nextLog = t + 0.5;
+                var c = (Havok.HkConstraint)ConstraintOf.GetValue(stator);
+                var data = c?.ConstraintData as Havok.HkLimitedHingeConstraintData;
+                Plugin.Log(
+                    $"{Name} t {t:F2} {name}: angle {api.Angle * 180 / Math.PI:F1} turned {turned:F1} spin {Vector3D.Dot(stator.TopGrid.Physics.AngularVelocity, stator.WorldMatrix.Up):F3} engine {(c == null ? float.NaN : Havok.HkLimitedHingeConstraintData.GetCurrentAngle(c) * 180 / Math.PI):F1} limits {data?.MinAngularLimit * 180 / Math.PI:F1} {data?.MaxAngularLimit * 180 / Math.PI:F1}"
+                );
+            }
+        }
+
+        public override void Cleanup()
+        {
+            stator?.TopGrid?.Close();
             base.Cleanup();
         }
     }
