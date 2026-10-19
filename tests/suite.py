@@ -34,6 +34,10 @@ CASES = {
     "rover": (52, "rover_0.6_60", True),
     "parked": (52, "rover_park", True),
     "bump": (66, "bump", False),
+    "mechanical": (68, "piston,door", False),
+    "sensor": (69, "sensor", False),
+    "warhead": (70, "warhead", False),
+    "seat_ladder": (71, "char_seat,char_ladder", True),
 }
 
 # Allowed shim-Havok difference per end value, (absolute, relative); a value not listed
@@ -44,6 +48,14 @@ TOLERANCE = {
     "integrity": (10.0, 0.0),
     "deformed": (8, 0.0),
     "moved": (1.0, 0.0),
+    "peak": (0.1, 0.0),
+    "position": (0.1, 0.0),
+    "travel": (0.1, 0.0),
+    "half": (0.05, 0.0),
+    "ratio": (0.05, 0.0),
+    "seen": (0.2, 0.0),
+    "climbed": (0.3, 0.0),
+    "launch": (1.0, 0.05),
 }
 
 # Per scenario: the rover's drive ends on other terrain, so its height there differs
@@ -56,6 +68,7 @@ KNOWN = {
     ("rover_park", "asleep"): "#1153",
     ("connector", "height"): "#1164",
     ("char_ramp", "speed"): "#1165",
+    ("sensor", "height"): "#1170",
 }
 
 
@@ -69,13 +82,17 @@ def end_values(text: str) -> dict:
         values = {
             k: v
             for k, v in re.findall(
-                r"\b(height|speed|health|integrity|deformed|moved|ground) (-?[\d.]+|\w+)",
+                r"\b(height|speed|health|integrity|deformed|moved|ground|peak|position|travel"
+                r"|half|status|ratio|switches|climbed|sitting|ladder|launch) (-?[\d.]+|\w+)",
                 m.group(2),
             )
         }
         blocks = re.search(r"blocks (\d+)/(\d+)", m.group(2))
         if blocks:
             values["blocks"] = blocks.group(1)
+        seen = re.search(r"seen (never|at ([\d.]+) s)", m.group(2))
+        if seen:
+            values["seen"] = seen.group(2) or "never"
         asleep = re.search(r"asleep (never|at [\d.]+ s)", m.group(2))
         if asleep:
             values["asleep"] = "never" if asleep.group(1) == "never" else "yes"

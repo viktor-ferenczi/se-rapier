@@ -502,6 +502,59 @@ public abstract class Scenario
             g.Close();
     }
 
+    /// A static 3x1x3 large armor floor with a battery at its corner and `blocks` on top
+    /// (Min y = 1), 2.5 m above the spot, facing Tangent x Up
+    protected MyCubeGrid StaticBase(params MyObjectBuilder_CubeBlock[] blocks)
+    {
+        var ob = new MyObjectBuilder_CubeGrid
+        {
+            GridSizeEnum = MyCubeSize.Large,
+            IsStatic = true,
+            PersistentFlags =
+                MyPersistentEntityFlags2.InScene | MyPersistentEntityFlags2.CastShadows,
+            DisplayName = "Probe" + Name,
+        };
+        for (var x = -1; x <= 1; x++)
+        for (var z = -1; z <= 1; z++)
+            ob.CubeBlocks.Add(
+                new MyObjectBuilder_CubeBlock
+                {
+                    SubtypeName = "LargeBlockArmorBlock",
+                    Min = new SerializableVector3I(x, 0, z),
+                }
+            );
+        ob.CubeBlocks.Add(
+            new MyObjectBuilder_BatteryBlock
+            {
+                SubtypeName = "LargeBlockBatteryBlock",
+                Min = new SerializableVector3I(1, 1, 1),
+                CurrentStoredPower = 3f,
+                Enabled = true,
+            }
+        );
+        ob.CubeBlocks.AddRange(blocks);
+        var forward = Vector3D.Cross(Tangent, Up);
+        ob.PositionAndOrientation = new MyPositionAndOrientation(Surface + Up * 2.5, forward, Up);
+        MyAPIGateway.Entities.RemapObjectBuilder(ob);
+        var grid = (MyCubeGrid)MyEntities.CreateFromObjectBuilderAndAdd(ob, false);
+        Grids.Add(grid);
+        return grid;
+    }
+
+    /// Creates the head of a piston or rotor, as building the block in game does
+    protected static void AttachTop(MyMechanicalConnectionBlockBase block) =>
+        AccessTools
+            .Method(typeof(MyMechanicalConnectionBlockBase), "CreateTopPartAndAttach")
+            .Invoke(
+                block,
+                new object[]
+                {
+                    MySession.Static.LocalPlayerId,
+                    MyMechanicalConnectionBlockBase.MyTopBlockSize.Normal,
+                    true,
+                }
+            );
+
     /// A grid of light armor cubes, nx * ny * nz blocks, with its center at `center`
     protected MyCubeGrid Grid(
         MyCubeSize size,
@@ -577,6 +630,12 @@ public static class Scenarios
             },
             _ when name.StartsWith("rover") => new Rover(name),
             "mp_rover" => new Rover("rover_0.6_60", seat: true),
+            "piston" => new Piston(),
+            "door" => new Door(),
+            "sensor" => new Sensor(),
+            "warhead" => new Warhead(),
+            "char_seat" => new CharSeat(),
+            "char_ladder" => new CharLadder(),
             "mp_drive" => new Drive(),
             "respawnrover" => new Rover(name, "RespawnRover"),
             "rotor" => new Rotor(),
@@ -1222,6 +1281,205 @@ public static class Scenarios
         }
     }
 
+    // A large piston on a static base: extends at 1 m/s for 5 s, then retracts at 2 m/s
+    // for 2 s and stops. Reports the position the block gives, at the top and at the end,
+    // and how far its head moved along the piston's axis from the start.
+    private class Piston : Scenario
+    {
+        protected override double Duration => 10;
+        private MyPistonBase piston;
+        private bool attached;
+        private Vector3D headStart;
+        private double peak,
+            nextLog;
+
+        protected override MyEntity Tracked => piston?.TopGrid ?? (MyEntity)Grids[0];
+
+        protected override void Setup()
+        {
+            var grid = StaticBase(
+                new MyObjectBuilder_PistonBase
+                {
+                    SubtypeName = "LargePistonBase",
+                    Min = new SerializableVector3I(0, 1, 0),
+                    Enabled = true,
+                }
+            );
+            piston = grid.GetFatBlocks().OfType<MyPistonBase>().First();
+        }
+
+        private double Travel() =>
+            Vector3D.Dot(
+                piston.TopGrid.PositionComp.GetPosition() - headStart,
+                piston.WorldMatrix.Up
+            );
+
+        protected override void Step(double t)
+        {
+            // The block loads the subparts its head is placed by in its first update
+            if (piston.TopGrid == null)
+            {
+                if (!attached && t > 0.2)
+                {
+                    attached = true;
+                    AttachTop(piston);
+                }
+                return;
+            }
+            if (headStart == Vector3D.Zero)
+                headStart = piston.TopGrid.PositionComp.GetPosition();
+            var api = (Sandbox.ModAPI.IMyPistonBase)piston;
+            api.Velocity =
+                t < 5 ? 1f
+                : t < 7 ? -2f
+                : 0f;
+            if (t < 5)
+                peak = api.CurrentPosition;
+            if (t >= nextLog)
+            {
+                nextLog += 1;
+                Plugin.Log(
+                    $"{Name} t {t:F0}: position {api.CurrentPosition:F3} travel {Travel():F3}"
+                );
+            }
+        }
+
+        public override string Summary() =>
+            $"{base.Summary()} peak {peak:F2} position {((Sandbox.ModAPI.IMyPistonBase)piston).CurrentPosition:F2} travel {Travel():F2}";
+    }
+
+    // An airtight sliding door on a static base: opens at 1 s, closes at 6 s. Its leaves
+    // are subparts with physics bodies the game moves. Reports the open ratio halfway through
+    // (at 3.5 s) and the status and ratio at the end.
+    private class Door : Scenario
+    {
+        protected override double Duration => 10;
+        private Sandbox.ModAPI.IMyDoor door;
+        private double half = -1;
+
+        protected override void Setup()
+        {
+            var grid = StaticBase(
+                new MyObjectBuilder_AirtightSlideDoor
+                {
+                    SubtypeName = "LargeBlockSlideDoor",
+                    Min = new SerializableVector3I(0, 1, 0),
+                    Enabled = true,
+                }
+            );
+            door = grid.GetFatBlocks().OfType<Sandbox.ModAPI.IMyDoor>().First();
+        }
+
+        protected override void Step(double t)
+        {
+            var api = door;
+            if (t >= 1 && t < 1.1)
+                api.OpenDoor();
+            if (t >= 3.5 && half < 0)
+                half = api.OpenRatio;
+            if (t >= 6 && t < 6.1)
+                api.CloseDoor();
+        }
+
+        public override string Summary() =>
+            $"{base.Summary()} half {half:F2} status {door.Status} ratio {door.OpenRatio:F2}";
+    }
+
+    // A sensor on a static base, its field 10 m around it, set to see small grids; a
+    // small 3x3x3 grid dropped from 20 m above falls through the field onto the base.
+    // Reports when the sensor first saw it and how often it switched on and off.
+    private class Sensor : Scenario
+    {
+        protected override double Duration => 8;
+        private MySensorBlock sensor;
+        private double seen = -1,
+            nextLog;
+        private int switches;
+        private bool last;
+
+        protected override void Setup()
+        {
+            // The falling grid first: the summary's blocks are Grids[0]'s
+            Grid(MyCubeSize.Small, 3, 3, 3, Surface + Up * 22);
+            var grid = StaticBase(
+                new MyObjectBuilder_SensorBlock
+                {
+                    SubtypeName = "LargeBlockSensor",
+                    Min = new SerializableVector3I(0, 1, 0),
+                    Enabled = true,
+                    Toolbar = new MyObjectBuilder_Toolbar(),
+                }
+            );
+            sensor = grid.GetFatBlocks().OfType<MySensorBlock>().First();
+            var api = (Sandbox.ModAPI.IMySensorBlock)sensor;
+            api.LeftExtend = api.RightExtend = api.FrontExtend = api.BackExtend = 10;
+            api.TopExtend = api.BottomExtend = 10;
+            api.DetectSmallShips = true;
+            api.DetectOwner = api.DetectFriendly = api.DetectNeutral = api.DetectEnemy = true;
+        }
+
+        protected override void Step(double t)
+        {
+            // The block caches whether it works; it was built before the battery powered it
+            if (t < 0.5)
+                sensor.UpdateIsWorking();
+            if (t >= nextLog)
+            {
+                nextLog += 2;
+                Plugin.Log(
+                    $"{Name} t {t:F0}: working {sensor.IsWorking} enabled {sensor.Enabled} powered {sensor.ResourceSink?.IsPoweredByType(Sandbox.Game.EntityComponents.MyResourceDistributorComponent.ElectricityId)} field {sensor.FieldMin} {sensor.FieldMax} active {sensor.IsActive} grid height {Height(Grids[0]):F2}"
+                );
+            }
+            var active = sensor.IsActive;
+            if (active && seen < 0)
+                seen = t;
+            if (active != last)
+                switches++;
+            last = active;
+        }
+
+        public override string Summary() =>
+            $"{base.Summary()} seen {(seen < 0 ? "never" : $"at {seen:F2} s")} switches {switches}";
+    }
+
+    // A warhead on a static base, a large 2x2x2 grid resting on the ground 15 m from it;
+    // the warhead goes off at 2 s. Reports what is left of the grid and its top speed
+    // after the blast (the blast throws it far, so where it ends up says little).
+    private class Warhead : Scenario
+    {
+        protected override double Duration => 10;
+        private MyWarhead warhead;
+        private double launch;
+
+        protected override void Setup()
+        {
+            Grid(MyCubeSize.Large, 2, 2, 2, Surface + Up * 2.6 + Tangent * 15);
+            var grid = StaticBase(
+                new MyObjectBuilder_Warhead
+                {
+                    SubtypeName = "LargeWarhead",
+                    Min = new SerializableVector3I(0, 1, 0),
+                    IsArmed = true,
+                }
+            );
+            warhead = grid.GetFatBlocks().OfType<MyWarhead>().First();
+        }
+
+        protected override void Step(double t)
+        {
+            if (Grids[0].Physics != null)
+                launch = Math.Max(launch, Grids[0].Physics.LinearVelocity.Length());
+            if (t >= 2 && warhead != null && !warhead.Closed)
+            {
+                ((Sandbox.ModAPI.IMyWarhead)warhead).Detonate();
+                warhead = null;
+            }
+        }
+
+        public override string Summary() =>
+            $"blocks {Grids[0].BlocksCount}/8 deformed {Grids[0].GetBlocks().Count(b => b.HasDeformation)} launch {launch:F1}";
+    }
+
     // A large rotor on a static 3x1x3 base with a battery: 5 rpm (4 s), limits of -30 to
     // 150 degrees (4 s more at 5 rpm), -10 rpm (4 s), no limits at 30 rpm (4 s), then
     // switched off with a braking torque of 1000 (4 s). Logs the angle the rotor block
@@ -1722,6 +1980,14 @@ public static class Scenarios
 
         protected abstract Vector3D Feet { get; }
 
+        /// A multiplayer client hovers on its jetpack this long after the server teleported
+        /// it: the server builds the terrain's collision there only after the character
+        /// arrives (Havok asynchronously), and a character dropped at once falls through
+        private static double Settle => Sandbox.Game.Multiplayer.Sync.IsServer ? 0 : 6;
+        private bool settled;
+
+        public override bool Done(double t) => t >= Duration + Settle;
+
         protected override void Setup()
         {
             if (MySession.Static.ControlledEntity is MyShipController seat)
@@ -1734,7 +2000,7 @@ public static class Scenarios
             {
                 placed = true;
                 ResetStart(Feet);
-                C.JetpackComp?.TurnOnJetpack(false);
+                C.JetpackComp?.TurnOnJetpack(Settle > 0);
                 // A multiplayer client can't move its character itself: the server puts it
                 // back. The rig's clients are admins, whose teleport requests it carries out
                 if (!Sandbox.Game.Multiplayer.Sync.IsServer)
@@ -1745,6 +2011,14 @@ public static class Scenarios
                 C.Physics.LinearVelocity = Vector3.Zero;
             }
             MovePatch.Forced = null;
+            if (t < Settle)
+                return;
+            if (!settled)
+            {
+                settled = true;
+                C.JetpackComp?.TurnOnJetpack(false);
+            }
+            t -= Settle;
             // The teleport above is a correction of its own
             if (!cleared && t >= 1)
             {
@@ -1778,6 +2052,104 @@ public static class Scenarios
             MovePatch.Forced = null;
             base.Cleanup();
         }
+    }
+
+    // The character, placed 6 m from a seat on a static base, sits down at 1 s and gets
+    // out at 4 s. Reports where it stands then (on the base, by the seat).
+    private class CharSeat : Walker
+    {
+        protected override double Duration => 8;
+        private MyCockpit seat;
+        private bool sat,
+            left;
+
+        protected override Vector3D Feet => Surface + Tangent * 6;
+
+        protected override void Setup()
+        {
+            base.Setup();
+            seat = StaticBase(
+                    new MyObjectBuilder_Cockpit
+                    {
+                        SubtypeName = "LargeBlockCockpitSeat",
+                        Min = new SerializableVector3I(0, 1, 0),
+                    }
+                )
+                .GetFatBlocks()
+                .OfType<MyCockpit>()
+                .First();
+        }
+
+        protected override void Drive(double t)
+        {
+            if (t >= 1 && !sat)
+            {
+                sat = true;
+                seat.AttachPilot(C, MyUtils.GetRandomInt(1000000));
+            }
+            if (t >= 4 && !left)
+            {
+                left = true;
+                seat.Use();
+            }
+        }
+
+        public override string Summary() => $"{base.Summary()} sitting {C.IsSitting}";
+    }
+
+    // The character, placed 6 m from a column of four ladder shafts on a static base, gets
+    // on the ladder at 1 s, climbs for 3 s and gets off. Reports the height it reached on
+    // the ladder.
+    private class CharLadder : Walker
+    {
+        protected override double Duration => 9;
+        private Sandbox.Game.Entities.Cube.MyLadder ladder;
+        private double top = -1;
+        private bool on,
+            off;
+
+        protected override Vector3D Feet => Surface + Tangent * 6;
+
+        protected override void Setup()
+        {
+            base.Setup();
+            var blocks = Enumerable
+                .Range(1, 4)
+                .Select(y =>
+                    (MyObjectBuilder_CubeBlock)
+                        new MyObjectBuilder_Ladder2
+                        {
+                            SubtypeName = "LadderShaft",
+                            Min = new SerializableVector3I(0, y, 0),
+                        }
+                )
+                .ToArray();
+            ladder = StaticBase(blocks)
+                .GetFatBlocks()
+                .OfType<Sandbox.Game.Entities.Cube.MyLadder>()
+                .OrderBy(l => l.Position.Y)
+                .First();
+        }
+
+        protected override void Drive(double t)
+        {
+            if (t >= 1 && !on)
+            {
+                on = true;
+                ladder.Use(VRage.Game.Entity.UseObject.UseActionEnum.Manipulate, C);
+            }
+            if (t >= 1.5 && t < 4.5)
+                Move(0, 0, -1);
+            if (t >= 4.5 && !off)
+            {
+                off = true;
+                top = Height(C);
+                C.GetOffLadder();
+            }
+        }
+
+        public override string Summary() =>
+            $"{base.Summary()} climbed {top:F2} ladder {C.IsOnLadder}";
     }
 
     // Stand on a 30 degree static grid ramp, walk up, stand, walk down
