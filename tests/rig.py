@@ -189,6 +189,18 @@ def setup() -> None:
     shutil.copy2(original if ENGINE != "shim" else Path(os.environ["SHIM_SO"]), havok)
 
     APPDATA.mkdir(parents=True, exist_ok=True)
+    # RAPIER_PARAMS="MotorGain=1000,AxleFriction=2": the plugin's settings (ClientPlugin/Config.cs)
+    storage = APPDATA / "Storage/RapierPhysics.cfg"
+    storage.unlink(missing_ok=True)
+    if ENGINE == "plugin" and os.environ.get("RAPIER_PARAMS"):
+        storage.parent.mkdir(parents=True, exist_ok=True)
+        fields = (kv.split("=", 1) for kv in os.environ["RAPIER_PARAMS"].split(","))
+        storage.write_text(
+            '<?xml version="1.0" encoding="utf-8"?>\n<Config>'
+            + "".join(f"<{k}>{v}</{k}>" for k, v in fields)
+            + "</Config>\n",
+            encoding="utf-8",
+        )
     (APPDATA / "Remote.cfg").write_text(
         '<?xml version="1.0" encoding="utf-8"?>\n<PluginConfig xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" '
         'xmlns:xsd="http://www.w3.org/2001/XMLSchema">\n  <Enabled>true</Enabled>\n  <ListenIP>127.0.0.1</ListenIP>\n'

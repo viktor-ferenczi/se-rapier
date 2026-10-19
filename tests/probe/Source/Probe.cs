@@ -1735,6 +1735,10 @@ public static class Scenarios
                 placed = true;
                 ResetStart(Feet);
                 C.JetpackComp?.TurnOnJetpack(false);
+                // A multiplayer client can't move its character itself: the server puts it
+                // back. The rig's clients are admins, whose teleport requests it carries out
+                if (!Sandbox.Game.Multiplayer.Sync.IsServer)
+                    Sandbox.Engine.Multiplayer.MyMultiplayer.TeleportControlledEntity(Feet);
                 ((VRage.ModAPI.IMyEntity)C).SetWorldMatrix(
                     MatrixD.CreateWorld(Feet, Vector3D.Cross(Up, Vector3D.Cross(Tangent, Up)), Up)
                 );
