@@ -1,0 +1,2 @@
+scene	body	t_peak2_s	peak2_m	rest_y_m	rest_x_m	speed_end	min_y_m	requests	cells	threads	notes
+voxel_drop_large	0	1.50	3.527	2.549	1.018	0.000	2.425	2	12	1	

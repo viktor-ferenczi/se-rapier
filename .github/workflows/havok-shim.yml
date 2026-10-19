@@ -140,6 +140,14 @@ jobs:
           (cd dist && sha256sum libHavok.so libHavok.dll > SHA256SUMS && zip -q "../havok-shim-$VERSION.zip" libHavok.so libHavok.dll README.txt SHA256SUMS)
           ls -l "havok-shim-$VERSION.zip"
 
+      - name: ABI bench regression check
+        run: |
+          set -euo pipefail
+          lib="$PWD/native/havok-shim/target/x86_64-unknown-linux-gnu/release"
+          cmake -S native/abi-bench -B build/abi-bench -DHAVOK_LIB="$lib/libHavok.so" > /dev/null
+          cmake --build build/abi-bench > /dev/null
+          python3 native/abi-bench/check.py build/abi-bench/abi_bench "$lib"
+
       - name: Upload dry-run ZIP
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v7

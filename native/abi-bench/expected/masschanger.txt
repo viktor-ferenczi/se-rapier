@@ -1,0 +1,5 @@
+scene	body	t_peak2_s	peak2_m	rest_y_m	rest_x_m	speed_end	min_y_m	requests	cells	threads	notes
+A	vx 0.991	x 0.740
+B	vx 1.009	x 1.260
+C	vx 0.991	x 0.740
+D	vx 1.009	x 1.260

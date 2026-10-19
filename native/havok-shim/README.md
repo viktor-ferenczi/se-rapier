@@ -53,8 +53,12 @@ do it from their settings before a world loads) and refuses a value out of range
 
 `.github/workflows/havok-shim.yml` builds `libHavok.so` and a Windows `libHavok.dll`
 (cross-built with MinGW-w64, `x86_64-pc-windows-gnu`) on one Ubuntu runner, checks
-their exports with `check_exports.py` and packs both into `havok-shim-<version>.zip`.
-The game's `DllImport("Havok.dll")` needs the Windows library renamed to `Havok.dll`.
+their exports with `check_exports.py`, runs the ABI bench scenes against the Linux
+library (`native/abi-bench/check.py`: the expected outputs in `native/abi-bench/expected`,
+regenerated with `--update` after a change compared with Havok on a machine with the game)
+and packs both libraries into `havok-shim-<version>.zip`. The RapierPhysics plugins load
+the library from their folder (or `RAPIER_SHIM`) in place of Havok, `libHavok.dll` as
+`Havok.dll` on Windows.
 
 The version is the resolved `rapier3d-f64` version from `Cargo.lock` plus a build
 number: `0.36.1.1`, `0.36.1.2`, ... Each push to `main` publishes the next one as a
