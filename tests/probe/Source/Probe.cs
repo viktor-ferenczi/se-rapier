@@ -570,6 +570,7 @@ public static class Scenarios
             "char_ramp" => new CharRamp(),
             "char_die" => new CharDie(),
             "wake" => new Wake(),
+            "rover_park" => new Rover("rover_0.6_60", park: true),
             _ when name.StartsWith("rover") => new Rover(name),
             "mp_rover" => new Rover("rover_0.6_60", seat: true),
             "mp_drive" => new Drive(),
@@ -828,10 +829,16 @@ public static class Scenarios
         private readonly bool seat;
         private bool seated;
 
-        public Rover(string name, string prefab = null, bool seat = false)
+        /// rover_park: the rover is left parked, unbraked, for 30 s; the summary says how
+        /// far it rolled and when it fell asleep (Havok's stops and sleeps)
+        private readonly bool park;
+        private double sleptAt = -1;
+
+        public Rover(string name, string prefab = null, bool seat = false, bool park = false)
         {
             this.prefab = prefab;
             this.seat = seat;
+            this.park = park;
             var parts = name.Split('_');
             if (parts.Length >= 3)
                 (power, speedLimit) = (float.Parse(parts[1]), float.Parse(parts[2]));
@@ -839,7 +846,10 @@ public static class Scenarios
                 friction = float.Parse(parts[3]);
         }
 
-        protected override double Duration => seat ? 60 : 18;
+        protected override double Duration =>
+            seat ? 60
+            : park ? 30
+            : 18;
         private string phase = "";
         private Vector3D forward,
             spot;
@@ -1138,7 +1148,15 @@ public static class Scenarios
                     $"{Name} t {t:F2} spin {w?.Physics?.AngularVelocity.Length() ?? -1:F2} speed {Grids[0].Physics.LinearVelocity.Length():F2} yaw {yaw:F1}"
                 );
             }
-            if (t < 4)
+            if (park)
+            {
+                Phase("park", t);
+                if (sleptAt < 0 && t > 1 && !Grids[0].Physics.IsActive)
+                    sleptAt = t;
+                else if (sleptAt >= 0 && Grids[0].Physics.IsActive)
+                    sleptAt = -1;
+            }
+            else if (t < 4)
                 Phase("settle", t);
             else if (t < 10)
             {
@@ -1162,7 +1180,9 @@ public static class Scenarios
         public override string Summary()
         {
             Phase("end", Plugin.Now - Start);
-            return base.Summary();
+            return park
+                ? $"{base.Summary()} moved {Vector3D.Reject(Pos(Grids[0]) - spot, Up).Length():F2} m asleep {(sleptAt < 0 ? "never" : $"at {sleptAt:F1} s")}"
+                : base.Summary();
         }
 
         public override void Cleanup()
