@@ -49,6 +49,7 @@ public class Plugin : IPlugin, ICommonPlugin
         Instance = this;
 
         Log.Info("Loading");
+        Log.Info(Preloader.Status);
 
         var configPath = Path.Combine(MyFileSystem.UserDataPath, ConfigFileName);
         config = PersistentConfig<PluginConfig>.Load(Log, configPath);
