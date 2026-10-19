@@ -208,10 +208,14 @@ impl JointKind {
     }
 }
 
-/// Gain of the velocity motors (rotors, braking, axle friction): Havok's motor holds its
-/// target velocity within its maximum force, where Rapier's factor works like damping (1
-/// left a rotor at 91 % of its speed against the body's angular damping)
-const MOTOR_GAIN: f64 = 1000.0;
+/// Gain of the velocity motors (rotors, braking, axle friction), HAVOK_SHIM_MOTOR_GAIN:
+/// Havok's motor holds its target velocity within its maximum force, where Rapier's factor
+/// works like damping (1 left a rotor at 91 % of its speed against the body's angular
+/// damping)
+fn motor_gain() -> f64 {
+    static K: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *K.get_or_init(|| env_param("HAVOK_SHIM_MOTOR_GAIN", 1e6))
+}
 
 /// Damping ratio of soft (malleable) joints
 const JOINT_DAMPING_RATIO: f64 = 0.5;
@@ -840,7 +844,7 @@ impl RapierBackend {
             .motor_position(JointAxis::LinY, 0.0, spring.0, spring.1);
             if let Some(torque) = friction {
                 b = b
-                    .motor_velocity(JointAxis::AngX, 0.0, MOTOR_GAIN)
+                    .motor_velocity(JointAxis::AngX, 0.0, motor_gain())
                     .motor_max_force(JointAxis::AngX, torque);
             }
             if let Some(h) = lock {
@@ -871,7 +875,7 @@ impl RapierBackend {
             if friction > 0.0 {
                 for axis in [JointAxis::AngX, JointAxis::AngY, JointAxis::AngZ] {
                     b = b
-                        .motor_velocity(axis, 0.0, MOTOR_GAIN)
+                        .motor_velocity(axis, 0.0, motor_gain())
                         .motor_max_force(axis, friction);
                 }
             }
@@ -914,7 +918,7 @@ impl RapierBackend {
             .local_frame2(Pose::from_parts(f2.0, f2.1));
         if let Some((velocity, max_torque)) = motor {
             b = b
-                .motor_velocity(JointAxis::AngX, velocity, MOTOR_GAIN)
+                .motor_velocity(JointAxis::AngX, velocity, motor_gain())
                 .motor_max_force(JointAxis::AngX, max_torque);
         }
         if let Some(h) = limit {

@@ -111,6 +111,12 @@ fn wheel_damping() -> f64 {
     *K.get_or_init(|| crate::backend::env_param("HAVOK_SHIM_WHEEL_DAMPING", 600.0))
 }
 
+/// Factor on a wheel's axle friction torque, HAVOK_SHIM_AXLE_FRICTION
+fn axle_friction() -> f64 {
+    static K: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *K.get_or_init(|| crate::backend::env_param("HAVOK_SHIM_AXLE_FRICTION", 1.0))
+}
+
 impl Wheel {
     /// The chassis frame: X the axle turned by the steering angle, Y the suspension axis
     fn frame_b(&self) -> (V3, Q) {
@@ -320,7 +326,7 @@ fn desc(c: &mut Constraint, d: &Data) -> JointDesc {
                 kind: JointKind::Wheel {
                     travel: w.travel,
                     spring: (w.strength * wheel_stiffness(), w.damping * wheel_damping()),
-                    friction: w.friction_on.then_some(w.friction),
+                    friction: w.friction_on.then_some(w.friction * axle_friction()),
                     lock: lim.map(|l| l.1),
                 },
                 f1: d.f1,

@@ -41,6 +41,8 @@ Environment variables until the plugin has settings (step 10):
 | `HAVOK_SHIM_WHEEL_DAMPING` | 600 | Suspension damping per unit of the game's damping and of effective mass |
 | `HAVOK_SHIM_WHEEL_FRICTION` | 0.45 | Factor on a wheel contact's combined friction (a rover accelerates and turns as Havok's at the game's wheel friction settings 0.1 to 0.5) |
 | `HAVOK_SHIM_WHEEL_SOFTNESS` | 60 | Natural frequency (Hz) of the wheel joints' locked axes; Rapier's default corrects a joint error in one substep, and a wheel steered at once then spins the vehicle |
+| `HAVOK_SHIM_MOTOR_GAIN` | 1e6 | Gain of the velocity motors (rotors, braking, axle friction); Rapier's motor gives way under a steady load in proportion to 1/gain, where Havok's holds up to its maximum force (at 1000 a braked bench vehicle crept 0.008 m/s, a parked one on a 3 degree slope 0.010 m/s) |
+| `HAVOK_SHIM_AXLE_FRICTION` | 1 | Factor on a wheel's axle friction torque (MyMotorSuspension's axle friction) |
 | `HAVOK_SHIM_BREAK_POINTS` | 1 | Contact points a break-off parts callback reports, the deepest first; the game deforms the grid at each |
 
 ## Build and release
