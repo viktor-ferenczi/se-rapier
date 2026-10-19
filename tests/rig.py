@@ -210,6 +210,16 @@ def setup() -> None:
     game_cfg = APPDATA / "SpaceEngineers.cfg"
     if not game_cfg.exists():
         shutil.copy(HOME / ".config/SpaceEngineers/SpaceEngineers.cfg", game_cfg)
+    # The world has experimental settings; with ExperimentalMode off the game stops at a prompt
+    text = game_cfg.read_text(encoding="utf-8")
+    game_cfg.write_text(
+        re.sub(
+            r"(<Key>ExperimentalMode</Key>\s*<Value>\s*<Value[^>]*>)False",
+            r"\1True",
+            text,
+        ),
+        encoding="utf-8",
+    )
     make_world(WORLD)
 
 
