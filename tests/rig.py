@@ -82,10 +82,7 @@ def register_source(sources: Path, name: str, folder: Path, file: str) -> None:
 
 
 def write_profile(folder: Path, ids: list[str]) -> None:
-    folders = "".join(
-        f"<LocalFolderConfig><Id>{i}</Id><DebugBuild>false</DebugBuild></LocalFolderConfig>"
-        for i in ids
-    )
+    folders = "".join(f"<LocalFolderConfig><Id>{i}</Id><DebugBuild>false</DebugBuild></LocalFolderConfig>" for i in ids)
     (folder / "Profiles").mkdir(exist_ok=True)
     (folder / "Profiles/Current.xml").write_text(
         '<?xml version="1.0" encoding="utf-8"?>\n'
@@ -101,9 +98,7 @@ def make_world(target: Path) -> None:
     if target.exists():
         shutil.rmtree(target)
     target.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(
-        REMOTE_REPO / "Worlds/RemoteAPITestEarthPlanet.zip"
-    ) as archive:
+    with zipfile.ZipFile(REMOTE_REPO / "Worlds/RemoteAPITestEarthPlanet.zip") as archive:
         archive.extractall(target.parent)
     (target.parent / "RemoteAPITestEarthPlanet").rename(target)
     for name in ("Sandbox.sbc", "Sandbox_config.sbc"):
@@ -219,9 +214,7 @@ def main() -> None:
     # bash -ic: the interactive profile exports the GitHub token Pulsar uses for downloads
     command = " ".join(["exec"] + wrapper + [str(LAUNCHER)] + [f"'{a}'" for a in args])
     pulsar_log = PULSAR / "Legacy/info.log"
-    log_start = (
-        len(pulsar_log.read_text(errors="replace")) if pulsar_log.exists() else 0
-    )
+    log_start = len(pulsar_log.read_text(errors="replace")) if pulsar_log.exists() else 0
 
     def build_failed() -> bool:
         text = pulsar_log.read_text(errors="replace") if pulsar_log.exists() else ""
@@ -239,9 +232,7 @@ def main() -> None:
     )
     pid_file.write_text(str(process.pid))
     try:
-        api = RemoteAPI(
-            f"http://127.0.0.1:{PORT}", username="admin", password="SpaceEngineers"
-        )
+        api = RemoteAPI(f"http://127.0.0.1:{PORT}", username="admin", password="SpaceEngineers")
         deadline = time.monotonic() + 2400
         while True:
             if build_failed():
@@ -280,6 +271,19 @@ def main() -> None:
         stop(pid_file)
         if game_log.exists():
             shutil.copy(game_log, OUT / "SpaceEngineers.log")
+        check_engine()
+
+
+def check_engine() -> None:
+    """Notes in probe.log when the client didn't run the engine it was meant to: the shim
+    prints "[havok-shim]" when it loads, the game's Havok doesn't."""
+    launch = OUT / "launch.log"
+    loaded = launch.exists() and "[havok-shim]" in launch.read_text(errors="replace")
+    if loaded != (ENGINE == "shim"):
+        message = f"engine mismatch: ENGINE={ENGINE}, shim loaded {loaded}"
+        print(f"[rig] {message}", flush=True)
+        with open(OUT / "probe.log", "a") as f:
+            f.write(message + "\n")
 
 
 if __name__ == "__main__":

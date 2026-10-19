@@ -570,7 +570,11 @@ public static class Scenarios
             "char_ramp" => new CharRamp(),
             "char_die" => new CharDie(),
             "wake" => new Wake(),
-            "rover_park" => new Rover("rover_0.6_60", park: true),
+            _ when name.StartsWith("rover_park") => new Rover("rover_0.6_60", park: true)
+            {
+                cockpit = name.Contains("_seat"),
+                init = !name.Contains("_noinit"),
+            },
             _ when name.StartsWith("rover") => new Rover(name),
             "mp_rover" => new Rover("rover_0.6_60", seat: true),
             "mp_drive" => new Drive(),
@@ -832,13 +836,20 @@ public static class Scenarios
         /// rover_park: the rover is left parked, unbraked, for 30 s; the summary says how
         /// far it rolled and when it fell asleep (Havok's stops and sleeps)
         private readonly bool park;
-        private double sleptAt = -1;
+        private double sleptAt = -1,
+            nextAxle;
+
+        /// A cockpit seat on the chassis (mp_rover, rover_park_seat), and the suspensions'
+        /// InitControl, which mp_rover skips (rover_park_noinit doesn't call it either)
+        public bool cockpit,
+            init = true;
 
         public Rover(string name, string prefab = null, bool seat = false, bool park = false)
         {
             this.prefab = prefab;
             this.seat = seat;
             this.park = park;
+            cockpit = seat;
             var parts = name.Split('_');
             if (parts.Length >= 3)
                 (power, speedLimit) = (float.Parse(parts[1]), float.Parse(parts[2]));
@@ -902,7 +913,7 @@ public static class Scenarios
                     Enabled = true,
                 }
             );
-            if (seat)
+            if (cockpit)
                 ob.CubeBlocks.Add(
                     new MyObjectBuilder_Cockpit
                     {
@@ -1123,8 +1134,9 @@ public static class Scenarios
                         .OfType<Sandbox.Game.Entities.MyShipController>()
                         .FirstOrDefault()
                     ?? (MyEntity)Grids[0];
-                foreach (var s in Grids[0].GetFatBlocks().OfType<MyMotorSuspension>())
-                    s.InitControl(controller);
+                if (init)
+                    foreach (var s in Grids[0].GetFatBlocks().OfType<MyMotorSuspension>())
+                        s.InitControl(controller);
                 var g = Grids[0];
                 var inv = g.PositionComp.WorldMatrixNormalizedInv;
                 foreach (var s in g.GetFatBlocks().OfType<MyMotorSuspension>())
@@ -1151,6 +1163,23 @@ public static class Scenarios
             if (park)
             {
                 Phase("park", t);
+                if (t >= nextAxle)
+                {
+                    nextAxle = t + 2;
+                    var susp = Grids[0].GetFatBlocks().OfType<MyMotorSuspension>().First();
+                    var data = (Havok.HkCustomWheelConstraintData)
+                        AccessTools
+                            .Field(typeof(MyMotorSuspension), "m_wheelConstraintData")
+                            .GetValue(susp);
+                    var spin = Vector3D.Dot(
+                        (susp.TopGrid?.Physics?.AngularVelocity ?? Vector3.Zero)
+                            - Grids[0].Physics.AngularVelocity,
+                        susp.WorldMatrix.Up
+                    );
+                    Plugin.Log(
+                        $"{Name} t {t:F0}: speed {Grids[0].Physics.LinearVelocity.Length():F3} axle friction {data?.FrictionEnabled} {data?.MaxFrictionTorque:F0} spin {spin:F3} rad/s brake {Grids[0].GridSystems.WheelSystem.Brake}"
+                    );
+                }
                 if (sleptAt < 0 && t > 1 && !Grids[0].Physics.IsActive)
                     sleptAt = t;
                 else if (sleptAt >= 0 && Grids[0].Physics.IsActive)
