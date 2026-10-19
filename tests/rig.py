@@ -10,7 +10,10 @@ scenarios. Results land in OUT: probe.tsv, probe.log, the game log and the launc
         SCENARIOS=drop_small,drop_large OUT=<dir> \\
         ~/ws/se/se1/plugins/remote/skills/se-remote/.venv/bin/python tests/rig.py
 
-ENGINE=havok runs the real Havok. On a host without the workspace, PARALLEL, NEW_INSTANCE,
+ENGINE=havok runs the real Havok. ENGINE=plugin leaves LinuxCompat's libHavok.so alone and
+enables the RapierPhysics client plugin from PLUGIN_REPO (this repository by default), whose
+preloader loads SHIM_SO (passed as RAPIER_SHIM): the plugin's own packaging (step 9). A
+SHIM_SO that doesn't exist checks the fallback to Havok. On a host without the workspace, PARALLEL, NEW_INSTANCE,
 BASE_PULSAR and REMOTE_REPO point at copies of the slot scripts, the instance script, a
 Pulsar folder to copy and the Remote plugin. The client renders headless (injected input needs
 frames) unless NO_RENDER=1. Built from the SE1-0056 spike 1 rig.
@@ -42,6 +45,8 @@ NEW_INSTANCE = Path(
 )
 BASE_PULSAR = Path(os.environ.get("BASE_PULSAR", HOME / ".config/Pulsar"))
 REMOTE_REPO = Path(os.environ.get("REMOTE_REPO", WORKSPACE / "se1/plugins/remote"))
+PLUGIN_REPO = Path(os.environ.get("PLUGIN_REPO", HERE.parent))
+PLUGIN_ID = "95E6048F-6DC8-4821-B36F-E277952CBC51"  # RapierPhysicsClient.xml
 EXTRA_ARGS = os.environ.get("EXTRA_ARGS", "").split()
 
 sys.path.insert(0, str(REMOTE_REPO / "skills/se-remote"))
@@ -164,7 +169,16 @@ def setup() -> None:
         HERE / "probe",
         "RapierProbe.xml",
     )
-    write_profile(legacy, ["remote", "rapier-probe"])
+    plugins = ["remote", "rapier-probe"]
+    if ENGINE == "plugin":
+        register_source(
+            legacy / "Sources/sources.xml",
+            "rapier-physics",
+            PLUGIN_REPO,
+            "RapierPhysicsClient.xml",
+        )
+        plugins.append(PLUGIN_ID)
+    write_profile(legacy, plugins)
     bins = list(legacy.glob("GitHub/LinuxCompat-*/Bin"))
     if len(bins) != 1:
         raise SystemExit(f"expected one LinuxCompat copy, found {bins}")
@@ -172,9 +186,21 @@ def setup() -> None:
     original = bins[0] / "libHavok.so.havok"
     if not original.exists():
         shutil.copy2(havok, original)
-    shutil.copy2(original if ENGINE == "havok" else Path(os.environ["SHIM_SO"]), havok)
+    shutil.copy2(original if ENGINE != "shim" else Path(os.environ["SHIM_SO"]), havok)
 
     APPDATA.mkdir(parents=True, exist_ok=True)
+    # RAPIER_PARAMS="MotorGain=1000,AxleFriction=2": the plugin's settings (ClientPlugin/Config.cs)
+    storage = APPDATA / "Storage/RapierPhysics.cfg"
+    storage.unlink(missing_ok=True)
+    if ENGINE == "plugin" and os.environ.get("RAPIER_PARAMS"):
+        storage.parent.mkdir(parents=True, exist_ok=True)
+        fields = (kv.split("=", 1) for kv in os.environ["RAPIER_PARAMS"].split(","))
+        storage.write_text(
+            '<?xml version="1.0" encoding="utf-8"?>\n<Config>'
+            + "".join(f"<{k}>{v}</{k}>" for k, v in fields)
+            + "</Config>\n",
+            encoding="utf-8",
+        )
     (APPDATA / "Remote.cfg").write_text(
         '<?xml version="1.0" encoding="utf-8"?>\n<PluginConfig xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" '
         'xmlns:xsd="http://www.w3.org/2001/XMLSchema">\n  <Enabled>true</Enabled>\n  <ListenIP>127.0.0.1</ListenIP>\n'
@@ -184,6 +210,16 @@ def setup() -> None:
     game_cfg = APPDATA / "SpaceEngineers.cfg"
     if not game_cfg.exists():
         shutil.copy(HOME / ".config/SpaceEngineers/SpaceEngineers.cfg", game_cfg)
+    # The world has experimental settings; with ExperimentalMode off the game stops at a prompt
+    text = game_cfg.read_text(encoding="utf-8")
+    game_cfg.write_text(
+        re.sub(
+            r"(<Key>ExperimentalMode</Key>\s*<Value>\s*<Value[^>]*>)False",
+            r"\1True",
+            text,
+        ),
+        encoding="utf-8",
+    )
     make_world(WORLD)
 
 
@@ -205,6 +241,7 @@ def main() -> None:
         **os.environ,
         "RAPIER_PROBE_OUT": str(OUT),
         "RAPIER_PROBE_SCENARIOS": SCENARIOS,
+        "RAPIER_SHIM": os.environ.get("SHIM_SO", "") if ENGINE == "plugin" else "",
     }
     if os.environ.get("NO_RENDER") == "1":
         args.append("--no-render")
@@ -280,6 +317,22 @@ def main() -> None:
         stop(pid_file)
         if game_log.exists():
             shutil.copy(game_log, OUT / "SpaceEngineers.log")
+        check_engine()
+
+
+def check_engine() -> None:
+    """Notes in probe.log when the client didn't run the engine it was meant to: the shim
+    prints "[havok-shim]" when it loads, the game's Havok doesn't."""
+    launch = OUT / "launch.log"
+    loaded = launch.exists() and "[havok-shim]" in launch.read_text(errors="replace")
+    expected = ENGINE == "shim" or (
+        ENGINE == "plugin" and Path(os.environ.get("SHIM_SO", "")).is_file()
+    )
+    if loaded != expected:
+        message = f"engine mismatch: ENGINE={ENGINE}, shim loaded {loaded}"
+        print(f"[rig] {message}", flush=True)
+        with open(OUT / "probe.log", "a") as f:
+            f.write(message + "\n")
 
 
 if __name__ == "__main__":

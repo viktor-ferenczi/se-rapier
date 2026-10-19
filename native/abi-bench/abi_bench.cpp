@@ -616,11 +616,16 @@ static void *wheel_body(Scene &s, Vector3 pos, double r, double w, double m, flo
 // limits once slow), then drive with the front wheels steered. It lands from 3 m/s
 // first. WHEEL_STRENGTH (0.5) and WHEEL_DAMPING (0.7) set the suspension,
 // WHEEL_AXLE_FRICTION (2000) the axle friction torque, WHEEL_STEER (0.3 rad) and
-// WHEEL_STEER_AT (11 s) the steering.
+// WHEEL_STEER_AT (11 s) the steering. WHEEL_SLOPE (degrees) tilts gravity along the
+// vehicle, and WHEEL_PARK=1 keeps it parked (settling, axle friction on) for the 15 s: a
+// parked vehicle on a slope should stop and stay put.
 static void wheels(void *queue, void *pool)
 {
     Scene s;
-    WorldCInfo ci = game_world_cinfo(G);
+    const char *e;
+    const double slope = (e = std::getenv("WHEEL_SLOPE")) ? std::atof(e) * M_PI / 180 : 0;
+    const bool park = (e = std::getenv("WHEEL_PARK")) && std::atoi(e);
+    WorldCInfo ci = game_world_cinfo(v(0, -9.81 * std::cos(slope), -9.81 * std::sin(slope)));
     s.world = HkWorld_CreateCInfo(&ci, nullptr);
     HkWorld_MarkForWrite(s.world);
     HkWorld_RegisterWithJobQueue(s.world, queue);
@@ -629,7 +634,6 @@ static void wheels(void *queue, void *pool)
     Vector3 c0 = v(0, 2.25, z0);
     void *chassis = s.grid(c0, 3, 1, 4, L, 6000);
     Vector3 origin = HkRigidBody_GetPosition(chassis); // body space origin
-    const char *e;
     float strength = (e = std::getenv("WHEEL_STRENGTH")) ? float(std::atof(e)) : 0.5f;
     float damping = (e = std::getenv("WHEEL_DAMPING")) ? float(std::atof(e)) : 0.7f;
     struct Wheel {
@@ -676,8 +680,8 @@ static void wheels(void *queue, void *pool)
     std::printf("t\tphase\tchassis_y\tchassis_z\tchassis_vz\tchassis_x\tyaw_deg\tsusp_m\twheel_w\tangle\n");
     for (int i = 0; i < 15 * 60; ++i) {
         double t = i * dt;
-        const char *phase = t < 3 ? "settle" : t < 8 ? "drive" : t < 9 ? "coast" : t < 11 ? "brake" : "steer";
-        bool drive = (t >= 3 && t < 8) || t >= 11;
+        const char *phase = park ? "settle" : t < 3 ? "settle" : t < 8 ? "drive" : t < 9 ? "coast" : t < 11 ? "brake" : "steer";
+        bool drive = !park && ((t >= 3 && t < 8) || t >= 11);
         // MyMotorSuspension: the parking brake locks the wheel angle below 1 m/s
         bool lock = t >= 9 && t < 11 && len(HkRigidBody_GetLinearVelocity(chassis)) < 1;
         for (auto &w : ws) {

@@ -1,0 +1,18 @@
+scene	body	t_peak2_s	peak2_m	rest_y_m	rest_x_m	speed_end	min_y_m	requests	cells	threads	notes
+t	event	body	phantom
+0.567	enter	A	phantom
+0.633	enter	A	phantom
+# 1 s: A at -0.60 -0.91 0.00, C at 4.00 -5.75 4.00
+1.100	leave	A	phantom
+1.133	leave	A	phantom
+# 2 s: A at -0.44 -3.15 0.00, C at 4.00 -5.75 4.00 asleep
+# 3 s: A at -0.34 -5.28 0.17, C at 4.00 -5.75 4.00 asleep
+# 4 s: A at -0.28 -5.72 0.61, C at 4.00 -5.75 4.00 asleep
+# 5 s: A at -0.23 -5.75 0.62, C at 4.00 -5.75 4.00 asleep
+# 6 s: A at -0.23 -5.75 0.62 asleep, C at 4.00 -5.75 4.00 asleep
+# 7 s: A at -0.23 -5.75 0.62 asleep, C at 4.00 -5.75 4.00 asleep
+# 8 s: A at -0.23 -5.75 0.62 asleep, C at 4.00 -5.75 4.00 asleep
+8.000	enter	C	phantom
+8.500	remove	-
+8.500	leave	C	phantom
+# 9 s: A at -0.23 -5.75 0.62 asleep, C at 4.00 -5.75 4.00

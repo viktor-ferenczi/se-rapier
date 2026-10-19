@@ -39,5 +39,13 @@ public class PluginConfig : IPluginConfig
         set => SetValue(ref enabled, value);
     }
 
-    // TODO: Encapsulate your config fields as properties here
+    /// Engine parameters the havok-shim gets at each world load, by name (see
+    /// native/havok-shim/README.md); the dedicated server's admins set them here
+    public List<EngineParam> EngineParams { get; set; } = new();
+}
+
+public class EngineParam
+{
+    public string Name { get; set; }
+    public double Value { get; set; }
 }

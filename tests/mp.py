@@ -10,7 +10,8 @@ RapierProbe and DirectTransport; it joins, respawns and runs the probe's scenari
 whose summaries add the client's prediction corrections (Corrections in the probe).
 
 Environment, besides rig.py's (SLOT, OUT, SHIM_SO, REMOTE_REPO, BASE_PULSAR, ...):
-    SERVER_ENGINE   havok or shim
+    SERVER_ENGINE   havok, shim, or plugin (the RapierPhysics plugin's preloader loads the
+                    shim, LinuxCompat keeps Havok's libHavok.so; CLIENT_ENGINES too)
     CLIENT_ENGINES  one per client, comma separated, e.g. shim,havok
     SCENARIOS       the probe's scenarios each client runs
     SERVER_SCENARIOS  the probe's scenarios the server runs once a client plays (none:
@@ -83,7 +84,14 @@ def use_engine(loader_folder: Path, engine: str) -> None:
     original = bins[0] / "libHavok.so.havok"
     if not original.exists():
         shutil.copy2(havok, original)
-    shutil.copy2(original if engine == "havok" else SHIM, havok)
+    shutil.copy2(SHIM if engine == "shim" else original, havok)
+
+
+def use_plugin(sources: Path, plugins: list, engine: str, xml: str) -> None:
+    """Enables the RapierPhysics plugin in a loader's config for the plugin engine"""
+    if engine == "plugin":
+        rig.register_source(sources, "rapier-physics", rig.PLUGIN_REPO, xml)
+        plugins.append(rig.PLUGIN_ID)
 
 
 def launch(command: list, cwd: Path, env: dict, log: Path, pid_file: Path, need: str):
@@ -134,6 +142,12 @@ class Server:
                 "RapierProbe.xml",
             )
             plugins.append("rapier-probe")
+        use_plugin(
+            self.config / "Sources/sources.xml",
+            plugins,
+            SERVER_ENGINE,
+            "RapierPhysicsServer.xml",
+        )
         rig.write_profile(self.config, plugins)
         use_engine(self.config, SERVER_ENGINE)
         rig.make_world(self.world)
@@ -190,6 +204,7 @@ class Server:
                 "SE_DIRECT_TRANSPORT": "1",
                 "RAPIER_PROBE_OUT": str(rig.OUT / "server"),
                 "RAPIER_PROBE_SCENARIOS": SERVER_SCENARIOS,
+                "RAPIER_SHIM": str(SHIM) if SERVER_ENGINE == "plugin" else "",
             },
             self.log,
             self.pid_file,
@@ -236,7 +251,9 @@ class Client:
         rig.register_source(
             sources, "direct-transport", DT_REPO, "DirectTransportClient.xml"
         )
-        rig.write_profile(legacy, ["remote", "rapier-probe", "direct-transport"])
+        plugins = ["remote", "rapier-probe", "direct-transport"]
+        use_plugin(sources, plugins, self.engine, "RapierPhysicsClient.xml")
+        rig.write_profile(legacy, plugins)
         use_engine(legacy, self.engine)
         self.appdata.mkdir(parents=True, exist_ok=True)
         (self.appdata / "Remote.cfg").write_text(
@@ -268,6 +285,12 @@ class Client:
             {
                 "RAPIER_PROBE_OUT": str(self.out),
                 "RAPIER_PROBE_SCENARIOS": rig.SCENARIOS,
+                "RAPIER_SHIM": str(SHIM) if self.engine == "plugin" else "",
+                # Each client walks its own spots, 10 spots (800 m) apart
+                "RAPIER_PROBE_FIRST_SPOT": str(
+                    int(os.environ.get("RAPIER_PROBE_FIRST_SPOT", "0"))
+                    + 10 * self.index
+                ),
                 "PULSAR_NO_RENDER": "true",
             },
             self.out / "launch.log",

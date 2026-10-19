@@ -30,13 +30,7 @@ const TOUCHING: f64 = 0.01;
 
 /// Points a break-off parts callback gets at most, HAVOK_SHIM_BREAK_POINTS (step 10)
 fn break_reported() -> usize {
-    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *N.get_or_init(|| {
-        std::env::var("HAVOK_SHIM_BREAK_POINTS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(1)
-    })
+    crate::params::get(crate::params::BREAK_POINTS) as usize
 }
 
 /// Steps a pair stays alive without touching before collision removed fires. Havok keeps
@@ -508,13 +502,7 @@ fn cap_impulse(pair: &mut Pair, m: &ManifoldView, step: u64) {
 }
 
 fn break_cap() -> u32 {
-    static ON: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::var("HAVOK_SHIM_BREAK_CAP")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(2)
-    })
+    crate::params::get(crate::params::BREAK_CAP) as u32
 }
 
 /// The break-off util's logic callback for a new pair: the limit, or no breaking

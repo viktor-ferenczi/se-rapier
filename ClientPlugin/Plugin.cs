@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using ClientPlugin.Settings;
@@ -36,6 +37,10 @@ public class Plugin : IPlugin, ICommonPlugin
     private static readonly IPluginLogger Logger = new PluginLogger(Name);
 
     public IPluginConfig Config => config?.Data;
+
+    public IEnumerable<KeyValuePair<string, double>> EngineParams() =>
+        ClientPlugin.Config.Current.EngineParams();
+
     private PersistentConfig<PluginConfig> config;
     private static readonly string ConfigFileName = $"{Name}.cfg";
 
@@ -53,6 +58,7 @@ public class Plugin : IPlugin, ICommonPlugin
         Instance.settingsGenerator = new SettingsGenerator();
 
         Log.Info("Loading");
+        Log.Info(Preloader.Status);
 
         var configPath = Path.Combine(MyFileSystem.UserDataPath, ConfigFileName);
         config = PersistentConfig<PluginConfig>.Load(Log, configPath);

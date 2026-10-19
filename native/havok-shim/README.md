@@ -22,10 +22,17 @@ match the released ones.
 Setting `HAVOK_SHIM_DEBUG` (to any value) logs body creation and motion type changes to
 stderr. `HAVOK_SHIM_TRACE=<n>` logs the first n calls of each traced export (velocity,
 force, impulse, mass and gravity setters) with their arguments.
+`HAVOK_SHIM_SLEEP_DEBUG=<seconds>` logs every awake dynamic body that often: its speeds,
+sleep timer, contacts, and how often its sleep timer went back to zero between steps
+(the game's calls) and inside them (Rapier's stillness check).
 
 ## Engine parameters
 
-Environment variables until the plugin has settings (step 10):
+Each parameter has a default and a valid range (`src/params.rs`). An environment variable
+overrides the default; `HavokShimSetParam(name, value)` sets one at run time (the plugins
+do it from their settings before a world loads) and refuses a value out of range, and
+`HavokShimParams()` lists the values in effect. Each new world logs them.
+
 
 | Variable | Default | What it does |
 |---|---|---|
@@ -38,14 +45,20 @@ Environment variables until the plugin has settings (step 10):
 | `HAVOK_SHIM_WHEEL_DAMPING` | 600 | Suspension damping per unit of the game's damping and of effective mass |
 | `HAVOK_SHIM_WHEEL_FRICTION` | 0.45 | Factor on a wheel contact's combined friction (a rover accelerates and turns as Havok's at the game's wheel friction settings 0.1 to 0.5) |
 | `HAVOK_SHIM_WHEEL_SOFTNESS` | 60 | Natural frequency (Hz) of the wheel joints' locked axes; Rapier's default corrects a joint error in one substep, and a wheel steered at once then spins the vehicle |
+| `HAVOK_SHIM_MOTOR_GAIN` | 1e6 | Gain of the velocity motors (rotors, braking, axle friction); Rapier's motor gives way under a steady load in proportion to 1/gain, where Havok's holds up to its maximum force (at 1000 a braked bench vehicle crept 0.008 m/s, a parked one on a 3 degree slope 0.010 m/s) |
+| `HAVOK_SHIM_AXLE_FRICTION` | 1 | Factor on a wheel's axle friction torque (MyMotorSuspension's axle friction) |
 | `HAVOK_SHIM_BREAK_POINTS` | 1 | Contact points a break-off parts callback reports, the deepest first; the game deforms the grid at each |
 
 ## Build and release
 
 `.github/workflows/havok-shim.yml` builds `libHavok.so` and a Windows `libHavok.dll`
 (cross-built with MinGW-w64, `x86_64-pc-windows-gnu`) on one Ubuntu runner, checks
-their exports with `check_exports.py` and packs both into `havok-shim-<version>.zip`.
-The game's `DllImport("Havok.dll")` needs the Windows library renamed to `Havok.dll`.
+their exports with `check_exports.py`, runs the ABI bench scenes against the Linux
+library (`native/abi-bench/check.py`: the expected outputs in `native/abi-bench/expected`,
+regenerated with `--update` after a change compared with Havok on a machine with the game)
+and packs both libraries into `havok-shim-<version>.zip`. The RapierPhysics plugins load
+the library from their folder (or `RAPIER_SHIM`) in place of Havok, `libHavok.dll` as
+`Havok.dll` on Windows.
 
 The version is the resolved `rapier3d-f64` version from `Cargo.lock` plus a build
 number: `0.36.1.1`, `0.36.1.2`, ... Each push to `main` publishes the next one as a
@@ -85,7 +98,8 @@ version string (`<crate version>-dev` for local builds).
   flying state) and the ground check, tuned against the real Havok in the ABI bench
   scene `character`.
 - `ragdoll.rs`: physics systems loaded from tagfiles, the character's ragdoll bodies
-  and constraints (ragdoll constraints become ball joints).
+  and constraints (ragdoll constraints become ball joints with their twist, cone and
+  plane limits and friction).
 - `constraints.rs`: fixed constraints (connectors, landing gear, pistons with their
   moving pivot) and limited hinges with a velocity motor (rotors) become joints;
   constraint listeners get their added and removed callbacks.
@@ -111,7 +125,9 @@ motors, breakable and malleable constraints, custom wheels (suspension, steering
 friction, the parking brake's angle lock), constraint listeners, voxel collision,
 contact events and collision damage with the impulse cap at the break-off limit, the
 character controller, the ragdoll, sleeping (deactivation) with the activation
-listeners, ray casts, shape casts, penetration queries and phantom callback shapes
+listeners (as in Havok, setting a pose or velocity, an impulse or Activate wakes a
+sleeping body but leaves an awake body's sleep timer alone, and a collision filter
+change wakes nothing), ray casts, shape casts, penetration queries and phantom callback shapes
 (connectors, merge blocks, gravity generators: an enter and a leave per child of a
 container, as Havok reports them). Run through the SE1-0172 `havok_bench` (scenes built
 the way the game builds them, through the C ABI), it reproduces the standalone Rapier
@@ -119,6 +135,6 @@ results; the ABI bench compares it with the real Havok.
 
 Stubbed: the phantom objects (`HkSimpleShapePhantom`, `HkpAabbPhantom`; only a
 character proxy the game doesn't use takes one), the shape cast that returns a native
-contact point, MOPP shape queries, ragdoll joint limits, and every function in
+contact point, MOPP shape queries, and every function in
 `generated.rs`. Convex transform shapes ignore their scale, which is 1 in every vanilla
 model.

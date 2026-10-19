@@ -1,0 +1,26 @@
+scene	body	t_peak2_s	peak2_m	rest_y_m	rest_x_m	speed_end	min_y_m	requests	cells	threads	notes
+t	x	y	z	speed	spin
+0.000	enter	sphere	box's phantom
+0.000	enter	floor	sphere's phantom
+0.000	enter	floor	sphere's phantom
+0.000	enter	box	sphere's phantom
+1	-0.000	1.248	0.000	0.000	0.000
+2	-0.000	1.248	0.000	0.000	0.000 asleep
+3	-0.000	1.248	0.000	0.000	0.000 asleep
+4	-0.000	1.248	0.000	0.000	0.000 asleep
+5	-0.000	1.248	0.000	0.000	0.000 asleep
+6	-0.000	1.248	0.000	0.000	0.000 asleep
+7	-0.000	1.248	0.000	0.000	0.000 asleep
+8	-0.000	1.248	0.000	0.000	0.000 asleep
+9	-0.000	1.248	0.000	0.000	0.000 asleep
+10	-0.000	1.248	0.000	0.000	0.000 asleep
+11	-0.000	1.248	0.000	0.000	0.000 asleep
+12	-0.000	1.248	0.000	0.000	0.000 asleep
+13	-0.000	1.248	0.000	0.000	0.000 asleep
+14	-0.000	1.248	0.000	0.000	0.000 asleep
+15	-0.000	1.248	0.000	0.000	0.000 asleep
+16	-0.000	1.248	0.000	0.000	0.000 asleep
+17	-0.000	1.248	0.000	0.000	0.000 asleep
+18	-0.000	1.248	0.000	0.000	0.000 asleep
+19	-0.000	1.248	0.000	0.000	0.000 asleep
+20	-0.000	1.248	0.000	0.000	0.000 asleep

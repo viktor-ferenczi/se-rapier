@@ -1,5 +1,7 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using HarmonyLib;
 using Shared.Config;
@@ -33,6 +35,11 @@ public class Plugin : IPlugin, ICommonPlugin
     private static readonly IPluginLogger Logger = new PluginLogger(Name);
 
     public IPluginConfig Config => config?.Data;
+
+    public IEnumerable<KeyValuePair<string, double>> EngineParams() =>
+        config?.Data.EngineParams.Select(p => new KeyValuePair<string, double>(p.Name, p.Value))
+        ?? Enumerable.Empty<KeyValuePair<string, double>>();
+
     private PersistentConfig<PluginConfig> config;
     private static readonly string ConfigFileName = $"{Name}.cfg";
 
@@ -49,6 +56,7 @@ public class Plugin : IPlugin, ICommonPlugin
         Instance = this;
 
         Log.Info("Loading");
+        Log.Info(Preloader.Status);
 
         var configPath = Path.Combine(MyFileSystem.UserDataPath, ConfigFileName);
         config = PersistentConfig<PluginConfig>.Load(Log, configPath);

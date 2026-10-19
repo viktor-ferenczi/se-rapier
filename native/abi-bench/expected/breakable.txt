@@ -1,0 +1,2 @@
+scene	body	t_peak2_s	peak2_m	rest_y_m	rest_x_m	speed_end	min_y_m	requests	cells	threads	notes
+threshold 5000: held to 60000 N

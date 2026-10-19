@@ -152,6 +152,9 @@ pub struct Body {
     /// Character construction info (HkCharacterRigidBodyCinfo)
     pub char_max_slope: f32,
     pub char_up: V3,
+    /// HAVOK_SHIM_SLEEP_DEBUG: the sleep timer after the last step, and how often it went
+    /// back to zero between steps (the game's calls) and inside them (the engine's check)
+    timer: (f64, u32, u32),
 }
 
 impl Body {
@@ -205,6 +208,7 @@ impl Body {
             activation: vec![],
             char_max_slope: std::f32::consts::FRAC_PI_3,
             char_up: V3::Y,
+            timer: (0.0, 0, 0),
         }
     }
 
@@ -803,7 +807,8 @@ pub extern "C" fn HkWorld_CreateCInfo(cinfo: *mut c_void, _exit_cb: *mut c_void)
         )
     };
     eprintln!(
-        "[havok-shim] world: gravity {gravity:?}, {iterations} solver iterations, contact resting velocity {resting}"
+        "[havok-shim] world: gravity {gravity:?}, {iterations} solver iterations, contact resting velocity {resting}; {}",
+        crate::params::summary()
     );
     Box::into_raw(Box::new(World {
         backend: Box::new(RapierBackend::new(iterations, gravity, resting)),
@@ -920,6 +925,18 @@ pub extern "C" fn HkWorld_InitMtStep(w: *mut c_void, _queue: *mut c_void, dt: f3
         if wd.contacts.step % LOST_CHECK_STEPS == 0 {
             wd.log_lost();
         }
+        let debug_sleep = sleep_debug_steps().is_some();
+        let mut timers = vec![];
+        if debug_sleep {
+            for &p in &wd.bodies {
+                let b = unsafe { &mut *p };
+                let t = b.backend_id.map_or(0.0, |id| wd.backend.sleep_timer(id));
+                if t + 1e-9 < b.timer.0 {
+                    b.timer.1 += 1;
+                }
+                timers.push(t);
+            }
+        }
         IN_STEP.with(|s| s.set(true));
         {
             let World {
@@ -983,6 +1000,35 @@ pub extern "C" fn HkWorld_InitMtStep(w: *mut c_void, _queue: *mut c_void, dt: f3
                 }
             }
         }
+        if debug_sleep {
+            for (&p, before) in wd.bodies.iter().zip(timers) {
+                let b = unsafe { &mut *p };
+                let t = b.backend_id.map_or(0.0, |id| wd.backend.sleep_timer(id));
+                if t + 1e-9 < before {
+                    b.timer.2 += 1;
+                }
+                b.timer.0 = t;
+            }
+        }
+        if let Some(every) = sleep_debug_steps() {
+            if wd.contacts.step % every == 0 {
+                for &p in &wd.bodies {
+                    let b = unsafe { &mut *p };
+                    if let (Some(id), Motion::Dynamic) = (b.backend_id, b.motion()) {
+                        if !wd.backend.sleeping(id) {
+                            eprintln!(
+                                "[havok-shim] awake {p:p} at {:.1?}: {} timer resets between steps {} in steps {}",
+                                b.pos,
+                                wd.backend.sleep_debug(id),
+                                b.timer.1,
+                                b.timer.2
+                            );
+                        }
+                    }
+                    (b.timer.1, b.timer.2) = (0, 0);
+                }
+            }
+        }
         let broken = crate::constraints::after_step();
         (jobs, broken, wd.phantom_events())
     };
@@ -1017,6 +1063,18 @@ pub extern "C" fn HkWorld_InitMtStep(w: *mut c_void, _queue: *mut c_void, dt: f3
 }
 
 // ---- activation (sleeping) ----
+
+/// HAVOK_SHIM_SLEEP_DEBUG=<seconds> logs every awake dynamic body that often, with what
+/// keeps it from sleeping (RapierBackend::sleep_debug)
+fn sleep_debug_steps() -> Option<u64> {
+    static N: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("HAVOK_SHIM_SLEEP_DEBUG")
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+            .map(|s| ((s * 60.0) as u64).max(1))
+    })
+}
 
 pub struct ActivationListener {
     on_activate: Option<extern "C" fn(*mut c_void)>,
@@ -1341,6 +1399,25 @@ fn set_damping(e: *mut c_void, f: impl FnOnce(&mut Body)) {
     }
 }
 
+/// The collision filter changes in place too: Havok doesn't wake a body for it, and the
+/// game changes it often on some (a connector's detector several times a second), so a
+/// rebuilt body, which starts awake, and its rejoined constraints would keep its grid
+/// from ever sleeping. The contact hook reads the system groups from `filter_info`.
+fn set_filter(e: *mut c_void, f: impl FnOnce(&mut Body)) {
+    let _g = lock();
+    let b = unsafe { body(e) };
+    f(b);
+    if in_step() {
+        defer(move || set_filter(e, no_change));
+        return;
+    }
+    if let (Some(id), false) = (b.backend_id, b.world.is_null()) {
+        let w = unsafe { &mut *b.world };
+        let l = layer(b.filter_info);
+        w.backend.set_layer(id, l, w.collides_with[l as usize]);
+    }
+}
+
 /// Friction and restitution change in place, like damping (MyMotorSuspension changes the
 /// wheel's friction whenever it brakes)
 fn set_material(e: *mut c_void, f: impl FnOnce(&mut Body)) {
@@ -1589,12 +1666,12 @@ pub extern "C" fn HkRigidBody_GetCollisionFilterInfo(e: *mut c_void) -> u32 {
 
 #[no_mangle]
 pub extern "C" fn HkRigidBody_SetCollisionFilterInfo(e: *mut c_void, info: u32) {
-    rebuild(e, |b| b.filter_info = info)
+    set_filter(e, |b| b.filter_info = info)
 }
 
 #[no_mangle]
 pub extern "C" fn HkRigidBody_SetLayer(e: *mut c_void, l: i32) {
-    rebuild(e, |b| {
+    set_filter(e, |b| {
         b.filter_info = (b.filter_info & !0x1f) | (l as u32 & 0x1f)
     })
 }
