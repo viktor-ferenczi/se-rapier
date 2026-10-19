@@ -1,7 +1,7 @@
 //! Havok binary tagfile reader (file versions 4 and 5, Havok 2012.2 to 2014.2), as the
 //! collision geometry of .mwm models uses it, and HkShapeLoader on top of it. A port of
-//! se1/notes/havok-replacement-research/spike3-tagfile/hktagfile.py and shapes.py, which
-//! were checked against Havok on all 7,610 vanilla models.
+//! spike3-tagfile/hktagfile.py and shapes.py of the havok-replacement-research workspace
+//! note (#623), which were checked against Havok on all 7,610 vanilla models.
 
 use crate::abi::*;
 use crate::backend::{Q, V3};
