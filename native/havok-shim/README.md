@@ -28,7 +28,11 @@ sleep timer, contacts, and how often its sleep timer went back to zero between s
 
 ## Engine parameters
 
-Environment variables until the plugin has settings (step 10):
+Each parameter has a default and a valid range (`src/params.rs`). An environment variable
+overrides the default; `HavokShimSetParam(name, value)` sets one at run time (the plugins
+do it from their settings before a world loads) and refuses a value out of range, and
+`HavokShimParams()` lists the values in effect. Each new world logs them.
+
 
 | Variable | Default | What it does |
 |---|---|---|

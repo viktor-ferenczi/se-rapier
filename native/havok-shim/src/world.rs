@@ -807,7 +807,8 @@ pub extern "C" fn HkWorld_CreateCInfo(cinfo: *mut c_void, _exit_cb: *mut c_void)
         )
     };
     eprintln!(
-        "[havok-shim] world: gravity {gravity:?}, {iterations} solver iterations, contact resting velocity {resting}"
+        "[havok-shim] world: gravity {gravity:?}, {iterations} solver iterations, contact resting velocity {resting}; {}",
+        crate::params::summary()
     );
     Box::into_raw(Box::new(World {
         backend: Box::new(RapierBackend::new(iterations, gravity, resting)),

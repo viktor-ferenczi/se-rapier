@@ -213,8 +213,7 @@ impl JointKind {
 /// works like damping (1 left a rotor at 91 % of its speed against the body's angular
 /// damping)
 fn motor_gain() -> f64 {
-    static K: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-    *K.get_or_init(|| env_param("HAVOK_SHIM_MOTOR_GAIN", 1e6))
+    crate::params::get(crate::params::MOTOR_GAIN)
 }
 
 /// Damping ratio of soft (malleable) joints
@@ -537,8 +536,7 @@ const SEAM_COS: f64 = 0.5;
 /// Speed below which a body falls asleep after `sleep_seconds`, HAVOK_SHIM_SLEEP_SPEED
 /// (m/s at the body's farthest point, a step 10 parameter)
 pub fn sleep_speed() -> f64 {
-    static K: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-    *K.get_or_init(|| env_param("HAVOK_SHIM_SLEEP_SPEED", 0.1))
+    crate::params::get(crate::params::SLEEP_SPEED)
 }
 
 /// The interaction groups of a collision layer (Havok's group filter, 0..31)
@@ -563,8 +561,7 @@ fn set_sleep_thresholds(a: &mut RigidBodyActivation, can: bool) {
 
 /// HAVOK_SHIM_SLEEP_SECONDS: how long a body stays slow before it sleeps
 pub fn sleep_seconds() -> f64 {
-    static K: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-    *K.get_or_init(|| env_param("HAVOK_SHIM_SLEEP_SECONDS", 1.0))
+    crate::params::get(crate::params::SLEEP_SECONDS)
 }
 
 /// Natural frequency (Hz) of the wheel joints' locked axes, HAVOK_SHIM_WHEEL_SOFTNESS
@@ -573,27 +570,18 @@ pub fn sleep_seconds() -> f64 {
 /// joint errors over a few steps. With 60 Hz a steered rover turns as Havok's does
 /// (ABI bench wheels).
 fn wheel_softness() -> f64 {
-    static K: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-    *K.get_or_init(|| env_param("HAVOK_SHIM_WHEEL_SOFTNESS", 60.0))
+    crate::params::get(crate::params::WHEEL_SOFTNESS)
 }
 
 /// Factor on a wheel contact's combined friction, HAVOK_SHIM_WHEEL_FRICTION (step 10).
 /// With 0.45 a large grid rover accelerates, turns and brakes as Havok's does in game at
 /// the wheel friction settings 0.1, 0.25 and 0.5 (tests/probe rover).
 fn wheel_friction() -> f64 {
-    static K: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-    *K.get_or_init(|| env_param("HAVOK_SHIM_WHEEL_FRICTION", 0.45))
+    crate::params::get(crate::params::WHEEL_FRICTION)
 }
 
 /// Tangential speed at a contact above which it counts as sliding (kinetic friction)
 const SLIP_SPEED: f64 = 0.05;
-
-pub(crate) fn env_param(name: &str, default: f64) -> f64 {
-    std::env::var(name)
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(default)
-}
 
 /// Friction factor between non-voxel bodies, HAVOK_SHIM_GRID_FRICTION (a step 10 engine
 /// parameter): Havok's grids hold on a static grid ramp of 28 degrees and slide at 30
@@ -601,8 +589,7 @@ pub(crate) fn env_param(name: &str, default: f64) -> f64 {
 /// a small grid pushed along a static grid at 10 m/s stops after 9.8 m where 1.1 gives
 /// 9.3.
 fn grid_friction() -> f64 {
-    static K: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-    *K.get_or_init(|| env_param("HAVOK_SHIM_GRID_FRICTION", 1.1))
+    crate::params::get(crate::params::GRID_FRICTION)
 }
 
 /// Extra friction per m/s of sliding speed on voxels, HAVOK_SHIM_VOXEL_SPEED_FRICTION
@@ -612,8 +599,7 @@ fn grid_friction() -> f64 {
 /// terrain brake a fast grid. The factor is 1 + this times the speed, at most
 /// `VOXEL_FRICTION_MAX`.
 fn voxel_speed_friction() -> f64 {
-    static K: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-    *K.get_or_init(|| env_param("HAVOK_SHIM_VOXEL_SPEED_FRICTION", 0.35))
+    crate::params::get(crate::params::VOXEL_SPEED_FRICTION)
 }
 
 const VOXEL_FRICTION_MAX: f64 = 3.0;

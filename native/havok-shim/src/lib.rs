@@ -25,6 +25,7 @@ mod constraints;
 mod contacts;
 mod generated;
 mod grid;
+mod params;
 mod queries;
 mod ragdoll;
 mod shapes;

@@ -101,20 +101,17 @@ pub struct Wheel {
 /// Suspension spring stiffness per unit of strength and effective mass,
 /// HAVOK_SHIM_WHEEL_STIFFNESS (step 10). Havok's strength works like a constraint's tau.
 fn wheel_stiffness() -> f64 {
-    static K: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-    *K.get_or_init(|| crate::backend::env_param("HAVOK_SHIM_WHEEL_STIFFNESS", 310000.0))
+    crate::params::get(crate::params::WHEEL_STIFFNESS)
 }
 
 /// Suspension damping per unit of damping and effective mass, HAVOK_SHIM_WHEEL_DAMPING
 fn wheel_damping() -> f64 {
-    static K: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-    *K.get_or_init(|| crate::backend::env_param("HAVOK_SHIM_WHEEL_DAMPING", 600.0))
+    crate::params::get(crate::params::WHEEL_DAMPING)
 }
 
 /// Factor on a wheel's axle friction torque, HAVOK_SHIM_AXLE_FRICTION
 fn axle_friction() -> f64 {
-    static K: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-    *K.get_or_init(|| crate::backend::env_param("HAVOK_SHIM_AXLE_FRICTION", 1.0))
+    crate::params::get(crate::params::AXLE_FRICTION)
 }
 
 impl Wheel {
