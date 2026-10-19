@@ -21,6 +21,8 @@ public static class Preloader
     /// The shim's path once it is loaded, null while the game runs Havok
     public static string ShimPath { get; private set; }
 
+    private static IntPtr shim;
+
     /// The shim's version, or why the game runs Havok
     public static string Status { get; private set; } = "the preloader didn't run";
 
@@ -36,9 +38,9 @@ public static class Preloader
                 Log(Status);
                 return;
             }
-            var handle = Load(path);
+            shim = Load(path);
             ShimPath = path;
-            Status = $"the game uses the havok-shim {Version(handle)} from {path}";
+            Status = $"the game uses the havok-shim {Version()} from {path}";
         }
         catch (Exception e)
         {
@@ -106,17 +108,25 @@ public static class Preloader
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate IntPtr VersionFunc();
 
-    private static string Version(IntPtr library)
+    private static string Version() =>
+        Export<VersionFunc>("HavokShimVersion") is { } f
+            ? Marshal.PtrToStringAnsi(f())
+            : "(no version)";
+
+    /// A function of the loaded shim, null when the game runs Havok or the shim lacks it
+    public static T Export<T>(string name)
+        where T : class
     {
+        if (shim == IntPtr.Zero)
+            return null;
 #if NETFRAMEWORK
-        var export = GetProcAddress(library, "HavokShimVersion");
+        var export = GetProcAddress(shim, name);
 #else
-        var export = NativeLibrary.GetExport(library, "HavokShimVersion");
+        NativeLibrary.TryGetExport(shim, name, out var export);
 #endif
-        if (export == IntPtr.Zero)
-            return "(no version)";
-        var f = (VersionFunc)Marshal.GetDelegateForFunctionPointer(export, typeof(VersionFunc));
-        return Marshal.PtrToStringAnsi(f());
+        return export == IntPtr.Zero
+            ? null
+            : (T)(object)Marshal.GetDelegateForFunctionPointer(export, typeof(T));
     }
 
     private static void Log(string message) => Console.WriteLine($"[RapierPhysics] {message}");
