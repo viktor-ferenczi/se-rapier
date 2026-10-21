@@ -28,6 +28,8 @@
 //                       limits, braking torque; prints the angle the game reads
 //   wheels              a chassis on four custom wheel constraints: settle, drive, coast,
 //                       brake, steer; prints the chassis motion and the suspension
+//   ball                a free sphere at rest on a floor tilted by BALL_SLOPE degrees;
+//                       prints its motion (Havok holds it on a gentle slope, #1153)
 //   restitution         small block boxes meeting head on, and hitting a fixed large block,
 //                       at speeds from 0.5 to 20 m/s and restitutions 0 to 1, no gravity;
 //                       prints the effective restitution (separation / approach speed)
@@ -583,11 +585,19 @@ static void character(void *queue, void *pool)
 
 // ---- wheels (scene wheels)
 
-// A body of one cylinder along X (a wheel), radius r, width w, mass m, at pos
-static void *wheel_body(Scene &s, Vector3 pos, double r, double w, double m, float friction)
+// A body of one cylinder along X (a wheel), radius r, width w, mass m, at pos; a sphere
+// of radius r with the cylinder's mass properties when `sphere` (the game's wheels)
+static void *wheel_body(Scene &s, Vector3 pos, double r, double w, double m, float friction, bool sphere = false)
 {
     Vector3 a = v(-w / 2, 0, 0), b = v(w / 2, 0, 0);
-    void *shape = HkCylinderShape_Create(a, b, float(r));
+    void *shape = sphere ? HkSphereShape_Create(float(r)) : HkCylinderShape_Create(a, b, float(r));
+    const char *e = std::getenv("WHEEL_GRIDSHAPE");
+    if (sphere && e && std::atoi(e)) { // the game's wheel: the sphere in its grid's HkGridShape
+        void *child = HkConvexTranslateShape_CreateWithChild(shape, v(0, 0, 0), 0);
+        shape = HkGridShape_Create(2.5f, 1);
+        Vector3S cell{0, 0, 0};
+        HkGridShape_AddShapes(shape, &child, 1, cell, cell);
+    }
     HkMassProperties mp{};
     HkInertiaTensorComputer_ComputeCylinderVolumeMassProperties(a, b, float(r), float(m), &mp);
     void *ci = HkRigidBodyCinfo_Create();
@@ -618,7 +628,15 @@ static void *wheel_body(Scene &s, Vector3 pos, double r, double w, double m, flo
 // WHEEL_AXLE_FRICTION (2000) the axle friction torque, WHEEL_STEER (0.3 rad) and
 // WHEEL_STEER_AT (11 s) the steering. WHEEL_SLOPE (degrees) tilts gravity along the
 // vehicle, and WHEEL_PARK=1 keeps it parked (settling, axle friction on) for the 15 s: a
-// parked vehicle on a slope should stop and stay put.
+// parked vehicle on a slope should stop and stay put. WHEEL_CHASSIS_MASS (6000 kg) and
+// WHEEL_MASS (500 kg) set the masses, WHEEL_PIVOT_IN (0 m) moves the pivots inward along
+// the axle (the game's large wheels have theirs 1.9 m in from the wheel's center), and
+// WHEEL_SPHERE (m) makes the wheels spheres of that radius, as the game's large wheels
+// (1.1 m) are. For #1153: WHEEL_SEGMENTS sets Havok's cylinder side segments (the game sets
+// 32), WHEEL_BODY_FRICTION the wheels' friction (0.8), WHEEL_VOXEL=1 puts the vehicle on flat
+// voxel ground, WHEEL_NO_SLEEP=1 keeps it from deactivating, WHEEL_GRIDSHAPE=1 puts a sphere
+// wheel in an HkGridShape as the game's is, and WHEEL_SPIN_AXES=1 prints each wheel's spin
+// against the chassis in chassis axes every second.
 static void wheels(void *queue, void *pool)
 {
     Scene s;
@@ -629,10 +647,21 @@ static void wheels(void *queue, void *pool)
     s.world = HkWorld_CreateCInfo(&ci, nullptr);
     HkWorld_MarkForWrite(s.world);
     HkWorld_RegisterWithJobQueue(s.world, queue);
-    s.grid(v(0, -1.25, 20), 8, 1, 40, L, 0, true); // 20 x 100 m, top at y = 0
-    const double R = 1.25, W = 1.0, wheel_x = 3 * L / 2 + 1.2, wheel_z = 3.75, z0 = -20;
+    // WHEEL_VOXEL=1: flat voxel ground (128 x 128 m, top at y = 0) instead of the grid floor
+    if ((e = std::getenv("WHEEL_VOXEL")) && std::atoi(e))
+        s.add_voxels(v(-64, -32, -64), flat);
+    else
+        s.grid(v(0, -1.25, 20), 8, 1, 40, L, 0, true); // 20 x 100 m, top at y = 0
+    const double sphere = (e = std::getenv("WHEEL_SPHERE")) ? std::atof(e) : 0;
+    const float wheel_friction = (e = std::getenv("WHEEL_BODY_FRICTION")) ? float(std::atof(e)) : 0.8f;
+    const double R = sphere > 0 ? sphere : 1.25, W = 1.0, wheel_x = 3 * L / 2 + 1.2, wheel_z = 3.75, z0 = -20;
     Vector3 c0 = v(0, 2.25, z0);
-    void *chassis = s.grid(c0, 3, 1, 4, L, 6000);
+    const double chassis_mass = (e = std::getenv("WHEEL_CHASSIS_MASS")) ? std::atof(e) : 6000;
+    const double wheel_mass = (e = std::getenv("WHEEL_MASS")) ? std::atof(e) : 500;
+    const double pivot_in = (e = std::getenv("WHEEL_PIVOT_IN")) ? std::atof(e) : 0;
+    if ((e = std::getenv("WHEEL_SEGMENTS")))
+        HkCylinderShape_SetNumberOfVirtualSideSegments(std::atoi(e));
+    void *chassis = s.grid(c0, 3, 1, 4, L, chassis_mass);
     Vector3 origin = HkRigidBody_GetPosition(chassis); // body space origin
     float strength = (e = std::getenv("WHEEL_STRENGTH")) ? float(std::atof(e)) : 0.5f;
     float damping = (e = std::getenv("WHEEL_DAMPING")) ? float(std::atof(e)) : 0.7f;
@@ -645,11 +674,11 @@ static void wheels(void *queue, void *pool)
     for (int side : {-1, 1})
         for (int end : {-1, 1}) {
             Vector3 p = v(side * wheel_x, R, z0 + end * wheel_z);
-            void *wb = wheel_body(s, p, R, W, 500, 0.8f);
+            void *wb = wheel_body(s, p, R, W, wheel_mass, wheel_friction, sphere > 0);
             void *d = HkCustomWheelConstraintData_Create();
             // pivot A: the wheel center in wheel space; pivot B: where the suspension holds it
-            Vector3 pb = v(p.X - origin.X, p.Y - origin.Y, p.Z - origin.Z);
-            HkCustomWheelConstraintData_SetInBodySpaceInternal(d, v(0, 0, 0), pb, v(1, 0, 0), v(1, 0, 0), v(0, -1, 0), v(0, -1, 0));
+            Vector3 pb = v(p.X - side * pivot_in - origin.X, p.Y - origin.Y, p.Z - origin.Z);
+            HkCustomWheelConstraintData_SetInBodySpaceInternal(d, v(-side * pivot_in, 0, 0), pb, v(1, 0, 0), v(1, 0, 0), v(0, -1, 0), v(0, -1, 0));
             HkCustomWheelConstraintData_SetSteeringAngle(d, 0);
             HkCustomWheelConstraintData_SetSuspensionDamping(d, damping);
             HkCustomWheelConstraintData_SetSuspensionStrength(d, strength);
@@ -675,6 +704,11 @@ static void wheels(void *queue, void *pool)
     HkRigidBody_SetLinearVelocity(chassis, v(0, -3, 0));
     for (auto &w : ws)
         HkRigidBody_SetLinearVelocity(w.body, v(0, -3, 0));
+    if ((e = std::getenv("WHEEL_NO_SLEEP")) && std::atoi(e)) {
+        HkRigidBody_SetEnableDeactivation(chassis, false);
+        for (auto &w : ws)
+            HkRigidBody_SetEnableDeactivation(w.body, false);
+    }
     double min_y = 1e9, y0 = HkRigidBody_GetCenterOfMassWorld(chassis).Y, w0y = HkRigidBody_GetPosition(ws[0].body).Y;
     bool locked = false;
     std::printf("t\tphase\tchassis_y\tchassis_z\tchassis_vz\tchassis_x\tyaw_deg\tsusp_m\twheel_w\tangle\n");
@@ -729,6 +763,53 @@ static void wheels(void *queue, void *pool)
         }
         if (std::fabs(t - 11) < dt / 2)
             std::printf("# speed at brake %.3f m/s, stopped after %.3f m\n", drive_end_v, p.Z - brake_z);
+        // WHEEL_SPIN_AXES=1: each wheel's spin against the chassis, in chassis axes, each second
+        if ((e = std::getenv("WHEEL_SPIN_AXES")) && std::atoi(e) && i % 60 == 59) {
+            Quaternion q = HkRigidBody_GetRotation(chassis);
+            Vector3 wc = HkRigidBody_GetAngularVelocity(chassis);
+            std::printf("# %.0f s spin axes", t + dt);
+            for (auto &w : ws) {
+                Vector3 ww = HkRigidBody_GetAngularVelocity(w.body);
+                double r[3] = {ww.X - wc.X, ww.Y - wc.Y, ww.Z - wc.Z};
+                // rotate by the chassis' inverse rotation
+                double qx = -q.X, qy = -q.Y, qz = -q.Z, qw = q.W;
+                double tx = 2 * (qy * r[2] - qz * r[1]), ty = 2 * (qz * r[0] - qx * r[2]), tz = 2 * (qx * r[1] - qy * r[0]);
+                std::printf(" (%.3f,%.3f,%.3f)", r[0] + qw * tx + (qy * tz - qz * ty), r[1] + qw * ty + (qz * tx - qx * tz),
+                            r[2] + qw * tz + (qx * ty - qy * tx));
+            }
+            std::printf("\n");
+        }
+    }
+}
+
+// A free sphere (BALL_RADIUS 1.1 m, BALL_MASS 5000 kg) dropped onto the static large grid
+// floor (BALL_VOXEL=1: flat voxel ground) mid-block, gravity tilted by BALL_SLOPE degrees;
+// BALL_NO_SLEEP=1 keeps it from deactivating. Prints its motion like wheels' settle phase.
+static void ball(void *queue, void *pool)
+{
+    Scene s;
+    const char *e;
+    const double slope = (e = std::getenv("BALL_SLOPE")) ? std::atof(e) * M_PI / 180 : 0;
+    const double r = (e = std::getenv("BALL_RADIUS")) ? std::atof(e) : 1.1;
+    const double m = (e = std::getenv("BALL_MASS")) ? std::atof(e) : 5000;
+    WorldCInfo ci = game_world_cinfo(v(0, -9.81 * std::cos(slope), -9.81 * std::sin(slope)));
+    s.world = HkWorld_CreateCInfo(&ci, nullptr);
+    HkWorld_MarkForWrite(s.world);
+    HkWorld_RegisterWithJobQueue(s.world, queue);
+    if ((e = std::getenv("BALL_VOXEL")) && std::atoi(e))
+        s.add_voxels(v(-64, -32, -64), flat);
+    else
+        s.grid(v(0, -1.25, 20), 8, 1, 40, L, 0, true);
+    void *b = wheel_body(s, v(0, r + 0.05, -21.25), r, 1.0, m, 0.8f, true); // mid-block
+    if ((e = std::getenv("BALL_NO_SLEEP")) && std::atoi(e))
+        HkRigidBody_SetEnableDeactivation(b, false);
+    std::printf("t\tphase\ty\tz\tvz\n");
+    for (int i = 0; i < 15 * 60; ++i) {
+        step(s, queue, pool, 1.0 / 60);
+        if (i % 15 == 14) {
+            Vector3 p = HkRigidBody_GetPosition(b), vel = HkRigidBody_GetLinearVelocity(b);
+            std::printf("%.2f\tsettle\t%.3f\t%.3f\t%.3f\n", (i + 1) / 60.0, p.Y, p.Z, vel.Z);
+        }
     }
 }
 
@@ -1416,6 +1497,10 @@ int main(int argc, char **argv)
         }
         if (name == "phantom") {
             phantom(queue, pool);
+            continue;
+        }
+        if (name == "ball") {
+            ball(queue, pool);
             continue;
         }
         if (name == "wheels") {

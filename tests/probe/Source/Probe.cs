@@ -171,6 +171,70 @@ public static class StepTimer
     public static int Count => Samples.Count;
 }
 
+// The game's calls into HkRigidBody, HkConstraint and HkCustomWheelConstraintData methods
+// and property setters on the bodies and constraints in `Watched`, counted by method
+// (rover_park with RAPIER_PROBE_CENSUS=1: the rover's first 10 s, #1153)
+[HarmonyPatch]
+public static class Census
+{
+    public static readonly HashSet<object> Watched = new();
+    public static readonly Dictionary<string, int> Counts = new();
+
+    static IEnumerable<System.Reflection.MethodBase> TargetMethods() =>
+        new[]
+        {
+            typeof(Havok.HkRigidBody),
+            typeof(Havok.HkConstraint),
+            typeof(Havok.HkCustomWheelConstraintData),
+        }
+            .SelectMany(t =>
+                t.GetMethods(
+                    System.Reflection.BindingFlags.Instance
+                        | System.Reflection.BindingFlags.Public
+                        | System.Reflection.BindingFlags.DeclaredOnly
+                )
+            )
+            .Where(m => !m.IsAbstract && !m.ContainsGenericParameters && !m.Name.StartsWith("get_"))
+            .Where(m => m.Name != "Equals" && m.Name != "GetHashCode" && m.Name != "ToString");
+
+    public static void Prefix(object __instance, System.Reflection.MethodBase __originalMethod)
+    {
+        if (__instance == null || Watched.Count == 0 || !Watched.Contains(__instance))
+            return;
+        var k = __originalMethod.DeclaringType.Name + "." + __originalMethod.Name;
+        lock (Counts)
+            Counts[k] = Counts.TryGetValue(k, out var n) ? n + 1 : 1;
+    }
+}
+
+// Parts of the game's wheel logic switched off, to see what a difference depends on (#1153):
+// RAPIER_PROBE_NO_WHEEL_CONTACT=1 skips MyWheel's contact point callback (friction and
+// restitution per contact), RAPIER_PROBE_NO_WHEEL_STEERING=1 its lateral slip correction
+// impulses
+[HarmonyPatch(typeof(MyWheel), nameof(MyWheel.ContactPointCallback))]
+public static class NoWheelContact
+{
+    private static readonly bool Off =
+        Environment.GetEnvironmentVariable("RAPIER_PROBE_NO_WHEEL_CONTACT") == "1";
+
+    public static bool Prefix() => !Off;
+}
+
+[HarmonyPatch(typeof(MyWheel), "SteeringLogic")]
+public static class NoWheelSteering
+{
+    private static readonly bool Off =
+        Environment.GetEnvironmentVariable("RAPIER_PROBE_NO_WHEEL_STEERING") == "1";
+
+    public static bool Prefix(ref bool __result)
+    {
+        if (!Off)
+            return true;
+        __result = false;
+        return false;
+    }
+}
+
 // Client prediction corrections (step 8). A client predicts what it controls, its character
 // and the grid it pilots (MyPredictedSnapshotSync), and pulls the prediction towards the
 // server's snapshots: the position correction of each frame goes into AverageCorrection,
@@ -930,6 +994,20 @@ public static class Scenarios
 
         protected override void Setup()
         {
+            // RAPIER_PROBE_AXLE_FRICTION: every suspension's axle friction torque, through the
+            // game's own override (MyMotorSuspension.Update applies it each frame)
+            if (
+                double.TryParse(
+                    Environment.GetEnvironmentVariable("RAPIER_PROBE_AXLE_FRICTION"),
+                    System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    out var axle
+                )
+            )
+                (
+                    Sandbox.Engine.Physics.MyPhysicsConfig.OverrideWheelAxleFriction,
+                    Sandbox.Engine.Physics.MyPhysicsConfig.WheelAxleFriction
+                ) = (true, (float)axle);
             forward = Vector3D.Cross(Tangent, Up);
             spot = FlatSpot();
             if (prefab != null)
@@ -1005,8 +1083,18 @@ public static class Scenarios
                     }
                 );
             // The wheels hang 0.46 m above the chassis center (the suspensions' default
-            // height) and 10.8 m to its sides, 5 m forward and back; their radius is 1.25 m
-            ob.PositionAndOrientation = new MyPositionAndOrientation(spot + Up * 1.5, forward, Up);
+            // height) and 10.8 m to its sides, 5 m forward and back; they collide as spheres
+            // of 1.1 m. RAPIER_PROBE_ROVER_LIFT (m, default 1.5) spawns the chassis that high
+            // above the spot: at spot 52 the default leaves a wheel 0.49 m inside the terrain
+            var lift = double.TryParse(
+                Environment.GetEnvironmentVariable("RAPIER_PROBE_ROVER_LIFT"),
+                System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture,
+                out var l
+            )
+                ? l
+                : 1.5;
+            ob.PositionAndOrientation = new MyPositionAndOrientation(spot + Up * lift, forward, Up);
             MyAPIGateway.Entities.RemapObjectBuilder(ob);
             var grid = (MyCubeGrid)MyEntities.CreateFromObjectBuilderAndAdd(ob, false);
             Grids.Add(grid);
@@ -1101,6 +1189,44 @@ public static class Scenarios
             );
         }
 
+        /// rover_park with RAPIER_PROBE_PARK_DETAIL=1: the chassis velocity along its
+        /// Forward and Right, its yaw rate, the downhill slope along Forward and Right, and
+        /// per wheel its spin against the chassis, its velocity along Forward and Right and
+        /// how high its center of mass is above the terrain
+        private string ParkDetail()
+        {
+            var g = Grids[0];
+            var m = g.WorldMatrix;
+            Vector3D v = g.Physics.LinearVelocity;
+            Vector3D w = g.Physics.AngularVelocity;
+            var c = m.Translation;
+            double Slope(Vector3D dir) =>
+                Math.Atan2(Ground(c - dir * 5) - Ground(c + dir * 5), 10) * 180 / Math.PI;
+            var wheels = g.GetFatBlocks()
+                .OfType<MyMotorSuspension>()
+                .Select(s =>
+                {
+                    var p = s.TopGrid?.Physics;
+                    if (p == null)
+                        return "none";
+                    var rel = Vector3D.Dot((Vector3D)p.AngularVelocity - w, s.WorldMatrix.Up);
+                    Vector3D pv = p.LinearVelocity;
+                    var com = p.CenterOfMassWorld;
+                    var clearance = Vector3D.Dot(com - Surface, Up) - Ground(com);
+                    // The wheel's spin against the chassis in chassis axes, and its steering
+                    var wr = Vector3D.TransformNormal(
+                        (Vector3D)p.AngularVelocity - w,
+                        MatrixD.Transpose(m)
+                    );
+                    return $"{rel:F3}/{Vector3D.Dot(pv, m.Forward):F3}/{Vector3D.Dot(pv, m.Right):F3}/{clearance:F2} w({wr.X:F3},{wr.Y:F3},{wr.Z:F3}) steer {s.SteerAngle:F3} axle {Vector3D.Dot(s.TopGrid.WorldMatrix.Up, s.WorldMatrix.Up):F4}/{Vector3D.Dot(s.TopGrid.WorldMatrix.Forward, m.Up):F3}";
+                });
+            var wheel = g.GetFatBlocks()
+                .OfType<MyMotorSuspension>()
+                .First()
+                .TopGrid?.Physics?.RigidBody;
+            return $"damping chassis {g.Physics.RigidBody.LinearDamping:F3}/{g.Physics.RigidBody.AngularDamping:F3} wheel {wheel?.LinearDamping:F3}/{wheel?.AngularDamping:F3} inertia {wheel?.InertiaTensor.M11:F0}/{wheel?.InertiaTensor.M22:F0}/{wheel?.InertiaTensor.M33:F0} mass {g.Physics.Mass:F0} v fwd {Vector3D.Dot(v, m.Forward):F3} right {Vector3D.Dot(v, m.Right):F3} up {Vector3D.Dot(v, m.Up):F3} yaw rate {Vector3D.Dot(w, m.Up):F4} downhill fwd {Slope(m.Forward):F2} right {Slope(m.Right):F2} deg, wheels spin/fwd/right/clearance {string.Join(" ", wheels)}";
+        }
+
         private readonly Dictionary<long, Vector3D> firstPos = new();
 
         /// An awake grid: its speeds, how far it moved since it was first logged and its
@@ -1116,7 +1242,8 @@ public static class Scenarios
             return $"{g.DisplayName} v {g.Physics.LinearVelocity.Length():F3} w {g.Physics.AngularVelocity.Length():F4} moved {(pos - first).Length():F3} gears {gears}";
         }
 
-        private bool logged;
+        private bool logged,
+            censusStarted;
         private double nextSpin,
             nextActive;
 
@@ -1221,6 +1348,43 @@ public static class Scenarios
             }
             if (park)
             {
+                if (
+                    !censusStarted
+                    && Environment.GetEnvironmentVariable("RAPIER_PROBE_CENSUS") == "1"
+                )
+                {
+                    censusStarted = true;
+                    Census.Watched.Add(Grids[0].Physics.RigidBody);
+                    foreach (var s in Grids[0].GetFatBlocks().OfType<MyMotorSuspension>())
+                    {
+                        if (s.TopGrid?.Physics?.RigidBody != null)
+                            Census.Watched.Add(s.TopGrid.Physics.RigidBody);
+                        var c = AccessTools
+                            .Property(typeof(MyMechanicalConnectionBlockBase), "Constraint")
+                            .GetValue(s);
+                        if (c != null)
+                            Census.Watched.Add(c);
+                        var d = AccessTools
+                            .Field(typeof(MyMotorSuspension), "m_wheelConstraintData")
+                            .GetValue(s);
+                        if (d != null)
+                            Census.Watched.Add(d);
+                    }
+                }
+                if (t >= 10 && Census.Watched.Count > 0)
+                {
+                    lock (Census.Counts)
+                        Plugin.Log(
+                            $"{Name} census over {t:F1} s: "
+                                + string.Join(
+                                    ", ",
+                                    Census
+                                        .Counts.OrderByDescending(kv => kv.Value)
+                                        .Select(kv => $"{kv.Key} {kv.Value}")
+                                )
+                        );
+                    Census.Watched.Clear();
+                }
                 Phase("park", t);
                 if (t >= nextAxle)
                 {
@@ -1238,6 +1402,8 @@ public static class Scenarios
                     Plugin.Log(
                         $"{Name} t {t:F0}: speed {Grids[0].Physics.LinearVelocity.Length():F3} axle friction {data?.FrictionEnabled} {data?.MaxFrictionTorque:F0} spin {spin:F3} rad/s brake {Grids[0].GridSystems.WheelSystem.Brake}"
                     );
+                    if (Environment.GetEnvironmentVariable("RAPIER_PROBE_PARK_DETAIL") == "1")
+                        Plugin.Log($"{Name} t {t:F0}: {ParkDetail()}");
                 }
                 if (sleptAt < 0 && t > 1 && !Grids[0].Physics.IsActive)
                     sleptAt = t;
@@ -1275,6 +1441,7 @@ public static class Scenarios
 
         public override void Cleanup()
         {
+            Sandbox.Engine.Physics.MyPhysicsConfig.OverrideWheelAxleFriction = false;
             foreach (var s in Grids[0].GetFatBlocks().OfType<MyMotorSuspension>())
                 s.TopGrid?.Close();
             base.Cleanup();

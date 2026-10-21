@@ -164,6 +164,7 @@ Matrix HkRigidBody_GetInertiaTensor(void *);
 void HkRigidBody_SetInertiaTensor(void *, Matrix);
 // constraints (SE1-0292 step 4)
 void *HkCylinderShape_Create(Vector3, Vector3, float);
+void HkCylinderShape_SetNumberOfVirtualSideSegments(int);
 void HkInertiaTensorComputer_ComputeCylinderVolumeMassProperties(Vector3, Vector3, float, float, HkMassProperties *);
 void HkRigidBody_ApplyAngularImpulse(void *, Vector3);
 void HkRigidBody_SetAngularDamping(void *, float);
